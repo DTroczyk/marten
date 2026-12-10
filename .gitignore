@@ -40,3 +40,6 @@ Thumbs.db
 # Playwright
 test-results/
 playwright-report/
+
+# uv cache used by containerised checks
+.uv-cache/

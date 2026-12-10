@@ -49,9 +49,13 @@ LABELS: dict[str, tuple[str, str]] = {
 class Issue:
     roadmap_id: str
     title: str
-    labels: list[str]
-    estimate: str
-    body: str
+    labels: list[str] = field(default_factory=list)
+    estimate: str = ""
+    lines: list[str] = field(default_factory=list)
+
+    @property
+    def body(self) -> str:
+        return "\n".join(self.lines).strip()
 
 
 @dataclass
@@ -68,51 +72,33 @@ ISSUE_RE = re.compile(r"^### (M\d+-\d+) (.+)$")
 def parse_roadmap(text: str) -> list[Milestone]:
     milestones: list[Milestone] = []
     current_ms: Milestone | None = None
-    current_issue: dict[str, object] | None = None
+    current_issue: Issue | None = None
     in_code = False
-
-    def flush_issue() -> None:
-        nonlocal current_issue
-        if current_issue is None or current_ms is None:
-            return
-        lines = current_issue["lines"]
-        assert isinstance(lines, list)
-        current_ms.issues.append(
-            Issue(
-                roadmap_id=str(current_issue["id"]),
-                title=str(current_issue["title"]),
-                labels=list(current_issue["labels"]),  # type: ignore[call-overload]
-                estimate=str(current_issue["estimate"]),
-                body="\n".join(lines).strip(),
-            )
-        )
-        current_issue = None
 
     for raw in text.splitlines():
         line = raw.rstrip()
         if line.startswith("```"):
             in_code = not in_code
         if not in_code and (m := MILESTONE_RE.match(line)):
-            flush_issue()
             current_ms = Milestone(title=m.group(1), description="")
+            current_issue = None
             milestones.append(current_ms)
             continue
-        if not in_code and (m := ISSUE_RE.match(line)):
-            flush_issue()
-            current_issue = {"id": m.group(1), "title": m.group(2), "labels": [], "estimate": "", "lines": []}
+        if not in_code and current_ms is not None and (m := ISSUE_RE.match(line)):
+            current_issue = Issue(roadmap_id=m.group(1), title=m.group(2))
+            current_ms.issues.append(current_issue)
             continue
         if current_issue is not None:
             if line.startswith("Labels:"):
-                current_issue["labels"] = [x.strip() for x in line[len("Labels:"):].split(",") if x.strip()]
+                current_issue.labels = [
+                    x.strip() for x in line[len("Labels:") :].split(",") if x.strip()
+                ]
             elif line.startswith("Estimate:"):
-                current_issue["estimate"] = line[len("Estimate:"):].strip()
+                current_issue.estimate = line[len("Estimate:") :].strip()
             else:
-                lines = current_issue["lines"]
-                assert isinstance(lines, list)
-                lines.append(line)
+                current_issue.lines.append(line)
         elif current_ms is not None and line and not current_ms.description:
             current_ms.description = line
-    flush_issue()
     return milestones
 
 
@@ -120,7 +106,8 @@ def gh(args: list[str], dry_run: bool) -> str:
     print("$ gh " + " ".join(_short(a) for a in args))
     if dry_run:
         return ""
-    result = subprocess.run(["gh", *args], check=True, capture_output=True, text=True)
+    # Trusted maintainer tool: fixed argv list without a shell; `gh` is resolved from PATH.
+    result = subprocess.run(["gh", *args], check=True, capture_output=True, text=True)  # noqa: S603, S607
     return result.stdout
 
 
@@ -130,9 +117,13 @@ def _short(arg: str) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("--repo", required=True, help="OWNER/NAME")
-    parser.add_argument("--dry-run", action="store_true", help="print commands without running them")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="print commands without running them"
+    )
     parser.add_argument("--roadmap", type=Path, default=ROADMAP)
     args = parser.parse_args()
 
@@ -147,29 +138,76 @@ def main() -> int:
         return 1
 
     for name, (color, description) in LABELS.items():
-        gh(["label", "create", name, "--repo", args.repo, "--color", color,
-            "--description", description, "--force"], args.dry_run)
+        gh(
+            [
+                "label",
+                "create",
+                name,
+                "--repo",
+                args.repo,
+                "--color",
+                color,
+                "--description",
+                description,
+                "--force",
+            ],
+            args.dry_run,
+        )
 
     existing_ms: set[str] = set()
     existing_issues: set[str] = set()
     if not args.dry_run:
         out = gh(["api", f"repos/{args.repo}/milestones?state=all&per_page=100"], False)
         existing_ms = {m["title"] for m in json.loads(out)}
-        out = gh(["issue", "list", "--repo", args.repo, "--state", "all", "--limit", "1000",
-                  "--json", "title"], False)
+        out = gh(
+            [
+                "issue",
+                "list",
+                "--repo",
+                args.repo,
+                "--state",
+                "all",
+                "--limit",
+                "1000",
+                "--json",
+                "title",
+            ],
+            False,
+        )
         existing_issues = {i["title"] for i in json.loads(out)}
 
     for ms in milestones:
         if ms.title not in existing_ms:
-            gh(["api", f"repos/{args.repo}/milestones", "-f", f"title={ms.title}",
-                "-f", f"description={ms.description}"], args.dry_run)
+            gh(
+                [
+                    "api",
+                    f"repos/{args.repo}/milestones",
+                    "-f",
+                    f"title={ms.title}",
+                    "-f",
+                    f"description={ms.description}",
+                ],
+                args.dry_run,
+            )
         for issue in ms.issues:
             if issue.title in existing_issues:
                 print(f"skip existing issue: {issue.title}")
                 continue
-            body = f"{issue.body}\n\n---\nRoadmap: `{issue.roadmap_id}` · Estimate: {issue.estimate}"
-            cmd = ["issue", "create", "--repo", args.repo, "--title", issue.title,
-                   "--body", body, "--milestone", ms.title]
+            body = (
+                f"{issue.body}\n\n---\nRoadmap: `{issue.roadmap_id}` · Estimate: {issue.estimate}"
+            )
+            cmd = [
+                "issue",
+                "create",
+                "--repo",
+                args.repo,
+                "--title",
+                issue.title,
+                "--body",
+                body,
+                "--milestone",
+                ms.title,
+            ]
             for label in issue.labels:
                 cmd += ["--label", label]
             gh(cmd, args.dry_run)
