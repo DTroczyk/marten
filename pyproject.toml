@@ -1,0 +1,26 @@
+[project]
+name = "marten"
+version = "0.0.0"
+description = "Lightweight self-hosted web panel for running, scheduling and logging Python and shell scripts"
+readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [{ name = "Dominik Tracz" }]
+requires-python = ">=3.12"
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Framework :: FastAPI",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: System :: Systems Administration",
+]
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/DTroczyk/marten"
+Issues = "https://github.com/DTroczyk/marten/issues"
+
+[build-system]
+requires = ["uv_build>=0.9.30,<0.10.0"]
+build-backend = "uv_build"
