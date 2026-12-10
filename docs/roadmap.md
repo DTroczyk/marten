@@ -171,6 +171,24 @@ Estimate: 5h
 - [ ] CSRF token validated on every POST/PUT/DELETE; htmx requests send it via header.
 - [ ] 5 failed attempts per 15 minutes per IP → 429; `LoginFailed` event logged.
 - [ ] All routes except `/login`, `/health` and static assets redirect to login when unauthenticated (tested).
+- [ ] Login page and its error messages available in English and Polish (after M1-16).
+
+### M1-16 feat(web): i18n infrastructure with English and Polish
+Labels: type: feature, area: web, priority: p1
+Estimate: 4h
+
+Implements spec §10. Comes before M1-04 so every page is built translatable from the start; numbered M1-16 because it was added after the roadmap was published.
+
+**Acceptance criteria**
+- [ ] Babel added as a dependency; Jinja2 i18n extension enabled; `gettext` / `ngettext` available in templates and Python.
+- [ ] Catalogs in `src/marten/locales/<lang>/LC_MESSAGES/messages.po` for `en` and `pl`; supported languages derived from the catalogs present.
+- [ ] Language resolved per request: `marten_lang` cookie → `Accept-Language` → `DEFAULT_LANGUAGE`; unsupported values ignored (unit-tested).
+- [ ] Language switcher on every page including login: POST, CSRF-protected, sets the cookie, redirects back to a same-origin path only.
+- [ ] Helpers for formatting dates, times, durations and numbers in the active language and the configured timezone; Polish plural forms tested.
+- [ ] `<html lang>` matches the active language.
+- [ ] Make targets `i18n`, `i18n-compile`, `i18n-add`; `.mo` files compiled in the image build and before tests, not committed.
+- [ ] `make check` fails when a catalog has untranslated or fuzzy entries.
+- [ ] `docs/translating.md` explains how to add a language.
 
 ### M1-04 feat(web): responsive layout, script list and detail
 Labels: type: feature, area: web, priority: p1
@@ -181,6 +199,7 @@ Estimate: 5h
 - [ ] Script list: name, description, target, last run status and time, next scheduled run, invalid-manifest badge.
 - [ ] Script detail: description, schedule, recent runs.
 - [ ] Pages render without JavaScript errors; htmx used for partial updates.
+- [ ] All UI text available in English and Polish; dates and times formatted for the active language.
 
 ### M1-05 feat(web): generate run form from manifest params
 Labels: type: feature, area: web, priority: p1
@@ -190,6 +209,7 @@ Estimate: 3h
 - [ ] Inputs for `text`, `textarea`, `number`, `checkbox`, `select` with labels, help text and defaults.
 - [ ] Server-side validation of required fields and types; errors shown next to fields.
 - [ ] Submitting starts a run and redirects to the run detail page.
+- [ ] Form chrome and validation messages available in English and Polish; manifest labels and help shown as written.
 
 ### M1-06 feat(runner): local executor with timeout and kill
 Labels: type: feature, area: runner, priority: p1
@@ -267,6 +287,7 @@ Estimate: 3h
 - [ ] Runs page: all runs, newest first, filter by script and status.
 - [ ] Run detail: trigger, target, parameters (secrets masked), start, duration, exit code, status, log.
 - [ ] "Run again with the same parameters" button.
+- [ ] Statuses, triggers, filters and durations available in English and Polish.
 
 ### M1-13 test: integration tests for runners and scheduler
 Labels: type: chore, area: runner, area: scheduler, priority: p2
@@ -382,6 +403,7 @@ Estimate: 6h
 **Acceptance criteria**
 - [ ] Scenarios: login/logout, run with parameters, live log, run history, editor save.
 - [ ] Desktop and mobile viewport.
+- [ ] Language switch scenario; key pages checked in English and Polish.
 - [ ] Run in CI against the built image.
 
 ### M3-02 security: hardening review before 1.0
@@ -415,7 +437,7 @@ Labels: type: docs, priority: p1
 Estimate: 8h
 
 **Acceptance criteria**
-- [ ] MkDocs Material site on GitHub Pages: install, configuration, host SSH setup, manifest reference, Seq, upgrade, FAQ.
+- [ ] MkDocs Material site on GitHub Pages: install, configuration, host SSH setup, manifest reference, Seq, translating, upgrade, FAQ.
 - [ ] Screenshots and a short GIF from a phone.
 - [ ] Honest comparison page with Dagu, Semaphore UI and script-server.
 
