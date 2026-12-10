@@ -20,6 +20,8 @@ When the spec and an issue disagree, stop and ask. Do not guess.
 
 Everything in the repository is in **English**: code, comments, docstrings, commit messages, branch names, PR titles and descriptions, issues, docs, UI strings. (The maintainer may talk to you in Polish; reply in Polish, but write repository content in English.)
 
+The UI itself is multilingual (spec §10): UI strings are written in English in the source and translated through gettext catalogs. Polish UI text lives only in the catalog `src/marten/locales/pl/`, never in templates or code.
+
 ## Stack
 
 | Area | Choice |
@@ -28,6 +30,7 @@ Everything in the repository is in **English**: code, comments, docstrings, comm
 | Packaging | uv (`pyproject.toml` + `uv.lock`) |
 | Web | FastAPI, Jinja2 templates, htmx, minimal CSS (Pico.css), no JS build step |
 | Live logs | Server-Sent Events |
+| i18n | gettext catalogs via Babel, Jinja2 i18n extension |
 | Database | SQLite via SQLAlchemy 2.0 (async, aiosqlite) + Alembic |
 | Settings | pydantic-settings; `script.yaml` modelled with Pydantic v2 |
 | Scheduling | croniter + own asyncio loop (no APScheduler) |
@@ -46,7 +49,8 @@ src/marten/
   main.py         # FastAPI app factory, lifespan (starts scheduler)
   config.py       # Settings (pydantic-settings)
   auth/           # login, sessions, CSRF, rate limiting
-  web/            # routes, templates, static
+  web/            # routes, templates, static, language resolution
+  locales/        # gettext catalogs: <lang>/LC_MESSAGES/messages.po
   manifest/       # script.yaml model, discovery, validation, JSON Schema
   scheduler/      # cron + one-time runs
   runner/         # local.py, ssh.py, process control, environment
@@ -72,6 +76,9 @@ make fmt        # ruff format + ruff check --fix
 make migrate    # alembic upgrade head
 make migration name="add runs table"   # alembic revision --autogenerate
 make image      # build the production image
+make i18n       # extract messages and update all .po catalogs
+make i18n-compile   # compile .po catalogs to .mo
+make i18n-add lang=de   # start a catalog for a new language
 ```
 
 Run `make check` before declaring any task done. If it fails, fix it; do not hand over red work.
@@ -91,6 +98,7 @@ Run `make check` before declaring any task done. If it fails, fix it; do not han
 - Code and tests are written; `make check` passes.
 - Database changes come with an Alembic migration that upgrades and downgrades.
 - Behaviour changes are reflected in `docs/` and example `script.yaml` files.
+- New or changed UI strings are extracted and translated in every catalog (`make i18n`); no empty or fuzzy entries.
 - The change was exercised in `compose.dev.yaml` (say how).
 - Changes in `auth`, `runner`, `ssh` or secret handling are flagged for a separate security review.
 
@@ -103,6 +111,7 @@ Run `make check` before declaring any task done. If it fails, fix it; do not han
 - Use `logging` from the standard library for the app's own logs; script output goes through `logs/` and `seq/`, never through the app logger.
 - Small functions, explicit names, docstrings on public functions. No dead code, no commented-out code.
 - Templates: server-rendered HTML with htmx attributes. Mobile-first layout. No inline JavaScript except tiny htmx glue.
+- Every user-visible UI string goes through gettext (`{% trans %}` / `_()` in templates, `gettext` / `ngettext` in Python); no hard-coded UI text. Use `ngettext` for anything with a count. Dates, times and numbers in the UI are formatted with Babel for the active language. Seq events, app logs and API responses are not translated.
 
 ## Security rules (non-negotiable)
 

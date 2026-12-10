@@ -9,6 +9,7 @@ A lightweight, self-hosted web panel for running Python and shell scripts, with 
 ### Must have
 
 - Browser UI that works well on a phone.
+- Multilingual UI: English and Polish, with more languages addable later without code changes (§10).
 - Manual runs (with parameters), cron schedules and one-time runs at a given date and time.
 - A script is a folder with any number of files (e.g. prompt files for an LLM).
 - Scripts run locally inside the container or on the Docker host over SSH.
@@ -175,6 +176,7 @@ Common properties on every event: `Application`, `Script`, `RunId`, `Trigger`, `
 | `APP_PASSWORD_HASH` | yes | argon2 hash; a CLI command generates it |
 | `APP_SECRET_KEY` | yes | session signing |
 | `TZ` | no | default `UTC`; used for cron and display |
+| `DEFAULT_LANGUAGE` | no | default `en`; UI language when neither the language cookie nor `Accept-Language` matches a supported language (§10) |
 | `SCRIPTS_DIR` / `DATA_DIR` / `CONFIG_DIR` | no | defaults `/scripts`, `/data`, `/config` |
 | `KEEP_RUNS_DEFAULT` | no | default `3` |
 | `SEQ_URL`, `SEQ_API_KEY` | no | Seq disabled when unset |
@@ -196,6 +198,7 @@ The panel executes arbitrary code by design. It is protected by access control, 
 ## 8. UI (pages)
 
 - Login.
+- Language switcher on every page, including the login page (§10).
 - Scripts: list with status of the last run, next scheduled run, "Run" button.
 - Script detail: description, parameter form, schedule, one-time run form (date/time), run history.
 - Run detail: status, trigger, timings, exit code, live log (SSE), output files (M2).
@@ -206,3 +209,19 @@ Mobile-first: everything usable on a 380 px wide screen.
 ## 9. Scripts repository (M2)
 
 `/scripts` is a single Git repository. Every save in the editor creates a commit (`Update recipes/main.py via web editor`). History is shown per script folder; a previous version can be restored. Pushing to a remote is optional and configured by the user.
+
+## 10. Internationalization
+
+The UI is available in English (`en`) and Polish (`pl`) from v0.1. English is the source language.
+
+- **Mechanism**: gettext message catalogs (`.po`) managed with Babel; templates use the Jinja2 i18n extension (`{% trans %}`, `_()`), Python code uses `gettext` / `ngettext`. Plural forms follow each language's rules (Polish has three).
+- **Adding a language** means adding a catalog under `src/marten/locales/<lang>/LC_MESSAGES/messages.po`; the list of supported languages is derived from the catalogs present. No code changes are needed.
+- **Language resolution**, first match wins:
+  1. the `marten_lang` cookie, set by the language switcher;
+  2. the browser's `Accept-Language` header;
+  3. `DEFAULT_LANGUAGE` (default `en`).
+- **Switcher**: available on every page, including the login page. Changing the language is a POST request (CSRF-protected) that sets the cookie and redirects back to the same page.
+- **Formatting**: dates, times, durations and numbers shown in the UI are formatted for the active language (Babel), in the configured timezone.
+- **Not translated**: Seq events and their message templates, the app's own logs, script output, HTTP API (webhook) responses and error messages, and the content of `script.yaml` files (names, descriptions, parameter labels and help are shown as written).
+- Catalogs are compiled (`.mo`) during the image build and are not committed.
+- The HTML `lang` attribute matches the active language.
