@@ -2,10 +2,10 @@
 {% block content %}
 <article class="narrow">
   <h1>Marten</h1>
-  <p>Signed in.</p>
+  <p>{{ _("Signed in.") }}</p>
   <form method="post" action="{{ url_path('logout') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit" class="secondary">Sign out</button>
+    <button type="submit" class="secondary">{{ _("Sign out") }}</button>
   </form>
 </article>
 {% endblock %}

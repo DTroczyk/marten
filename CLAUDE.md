@@ -78,7 +78,7 @@ make dev        # docker compose -f compose.dev.yaml up (app with reload + local
 make check      # ruff check, ruff format --check, mypy, pytest (steps in tools/check.sh)
 make test       # pytest only
 make fmt        # ruff format + ruff check --fix
-make check-docker / test-docker / fmt-docker   # the same inside a uv container; only Docker needed
+make check-docker / test-docker / fmt-docker / i18n-docker / i18n-compile-docker / i18n-add-docker   # the same inside a uv container; only Docker needed
 make migrate    # alembic upgrade head on DATA_DIR (the app also migrates at startup)
 make migration name="add runs table"   # alembic revision --autogenerate
 make image      # build the production image as marten:local

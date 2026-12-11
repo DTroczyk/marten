@@ -39,6 +39,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 COPY README.md LICENSE ./
 COPY src ./src
+# Compiled catalogs are not committed; build them so they ship inside the installed package.
+RUN pybabel -q compile -d src/marten/locales -D messages
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable --compile-bytecode
 
@@ -49,6 +51,7 @@ FROM deps AS test
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-install-project
+COPY babel.cfg ./
 COPY tools ./tools
 COPY tests ./tests
 COPY examples ./examples

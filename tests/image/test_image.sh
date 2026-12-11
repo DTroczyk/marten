@@ -68,6 +68,13 @@ check "login page is served" "200" \
 check "vendored Pico.css is served" "200" \
     "$(docker exec "$NAME" python -c "$HTTP_STATUS" /marten/static/vendor/pico/pico.min.css 2>&1)"
 
+# Compiled catalogs are built in the image, not committed; they must be in the installed app.
+POLISH_LOGIN='import urllib.request
+request = urllib.request.Request("http://127.0.0.1:8000/marten/login", headers={"Accept-Language": "pl"})
+print("Has\u0142o" in urllib.request.urlopen(request).read().decode())'
+check "login page is translated to Polish" "True" \
+    "$(docker exec "$NAME" python -c "$POLISH_LOGIN" 2>&1)"
+
 # The app process is the one whose command line is exactly "python -m marten serve".
 APP_UID_PROBE='for p in /proc/[0-9]*; do
     if [ "$(tr "\0" " " < "$p/cmdline" 2>/dev/null)" = "python -m marten serve " ]; then stat -c %u "$p"; fi

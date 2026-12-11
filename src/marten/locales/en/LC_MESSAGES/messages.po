@@ -1,0 +1,51 @@
+# English translations for Marten.
+# Copyright (C) 2026 the Marten authors
+# This file is distributed under the same license as the Marten project.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version:  Marten\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-11 13:55+0000\n"
+"PO-Revision-Date: 2026-12-11 13:44+0000\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en\n"
+"Language-Team: English\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: src/marten/web/templates/base.html
+msgid "Language"
+msgstr ""
+
+#: src/marten/web/templates/home.html
+msgid "Signed in."
+msgstr ""
+
+#: src/marten/web/templates/home.html
+msgid "Sign out"
+msgstr ""
+
+#: src/marten/web/templates/login.html
+msgid "Sign in"
+msgstr ""
+
+#: src/marten/web/templates/login.html
+msgid "Wrong password."
+msgstr ""
+
+#: src/marten/web/templates/login.html
+msgid "Too many failed attempts. Try again later."
+msgstr ""
+
+#: src/marten/web/templates/login.html
+msgid "The form expired. Please try again."
+msgstr ""
+
+#: src/marten/web/templates/login.html
+msgid "Password"
+msgstr ""
+

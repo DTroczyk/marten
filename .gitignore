@@ -43,3 +43,6 @@ playwright-report/
 
 # uv cache used by containerised checks
 .uv-cache/
+
+# Compiled translations (built by `make i18n-compile` and in the image)
+*.mo

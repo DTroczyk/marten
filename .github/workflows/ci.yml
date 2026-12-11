@@ -60,6 +60,10 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
+      - name: Check translation catalogs
+        run: uv run --no-sync python tools/check_catalogs.py
+      - name: Compile translation catalogs
+        run: uv run --no-sync pybabel -q compile -d src/marten/locales -D messages
       - name: Test
         run: uv run --no-sync coverage run -m pytest
       - name: Coverage report
