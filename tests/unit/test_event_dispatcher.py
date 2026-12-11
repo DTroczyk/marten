@@ -1,0 +1,227 @@
+"""Tests for the event dispatcher with fake sinks."""
+
+import asyncio
+import logging
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+from marten.events.dispatcher import EventDispatcher
+from marten.events.model import Event, login_failed
+from marten.masking import Masker
+from tests.event_fakes import FakeSink
+
+FAST: dict[str, Any] = {"interval": 0.01, "max_backoff": 0.04, "close_timeout": 0.5}
+
+
+def event(number: int) -> Event:
+    return login_failed(f"10.0.0.{number}")
+
+
+def ips(events: list[Event]) -> list[object]:
+    return [e.properties["ClientIp"] for e in events]
+
+
+async def until(condition: Callable[[], bool]) -> None:
+    """Wait up to about two seconds until ``condition`` holds, polling briefly."""
+    for _ in range(400):
+        if condition():
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError("condition not met in time")
+
+
+async def test_events_are_delivered_in_batches_after_the_interval() -> None:
+    sink = FakeSink()
+    dispatcher = EventDispatcher([sink], interval=0.05)
+    dispatcher.start()
+    for number in range(3):
+        dispatcher.emit(event(number))
+    assert sink.batches == []
+    await sink.delivered.wait()
+    assert ips(sink.batches[0]) == ["10.0.0.0", "10.0.0.1", "10.0.0.2"]
+    await dispatcher.aclose()
+    assert sink.closed
+
+
+async def test_batches_are_capped() -> None:
+    sink = FakeSink()
+    dispatcher = EventDispatcher([sink], batch_size=2, **FAST)
+    for number in range(5):
+        dispatcher.emit(event(number))
+    dispatcher.start()
+    await until(lambda: len(sink.events) == 5)
+    assert [len(batch) for batch in sink.batches] == [2, 2, 1]
+    await dispatcher.aclose()
+
+
+async def test_full_buffer_drops_oldest_and_reports_the_count(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sink = FakeSink()
+    dispatcher = EventDispatcher([sink], buffer_size=3, **FAST)
+    for number in range(5):
+        dispatcher.emit(event(number))
+    with caplog.at_level(logging.WARNING, logger="marten.events"):
+        dispatcher.start()
+        await until(lambda: len(sink.events) == 3)
+        await dispatcher.aclose()
+    assert ips(sink.events) == ["10.0.0.2", "10.0.0.3", "10.0.0.4"]
+    drop_lines = [r.getMessage() for r in caplog.records if "dropped" in r.getMessage()]
+    assert drop_lines == ["Event sink fake: dropped 2 event(s) because its buffer was full"]
+
+
+async def test_drop_reports_are_rate_limited(caplog: pytest.LogCaptureFixture) -> None:
+    sink = FakeSink()
+    dispatcher = EventDispatcher([sink], buffer_size=1, drop_report_interval=60, **FAST)
+    with caplog.at_level(logging.WARNING, logger="marten.events"):
+        dispatcher.start()
+        dispatcher.emit(event(1))
+        dispatcher.emit(event(2))
+        await until(lambda: len(sink.events) == 1)
+        dispatcher.emit(event(3))
+        dispatcher.emit(event(4))
+        await until(lambda: len(sink.events) == 2)
+        drops = [r for r in caplog.records if "dropped" in r.getMessage()]
+        assert len(drops) == 1
+        await dispatcher.aclose()
+    final = [r.getMessage() for r in caplog.records if "dropped" in r.getMessage()]
+    assert final[-1] == "Event sink fake: dropped 1 event(s) because its buffer was full"
+
+
+async def test_failed_batch_is_retried_with_backoff_then_delivered(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sink = FakeSink(failures=2)
+    dispatcher = EventDispatcher([sink], **FAST)
+    with caplog.at_level(logging.INFO, logger="marten.events"):
+        dispatcher.start()
+        dispatcher.emit(event(1))
+        await sink.delivered.wait()
+        await dispatcher.aclose()
+    assert sink.attempts == 3
+    assert ips(sink.events) == ["10.0.0.1"]
+    messages = [r.getMessage() for r in caplog.records]
+    unavailable = [m for m in messages if "unavailable" in m]
+    assert unavailable == [
+        "Event sink fake unavailable (ConnectionError: sink unavailable); retrying with backoff"
+    ]
+    assert "Event sink fake available again" in messages
+
+
+async def test_backoff_grows_up_to_the_limit() -> None:
+    sink = FakeSink(fail_always=True)
+    dispatcher = EventDispatcher([sink], interval=0.01, max_backoff=0.02, close_timeout=0.5)
+    delays: list[float] = []
+    original_wait = dispatcher._wait
+
+    async def recording_wait(delay: float) -> bool:
+        delays.append(delay)
+        return await original_wait(delay)
+
+    dispatcher._wait = recording_wait  # type: ignore[method-assign]  # observe the delays
+    dispatcher.emit(event(1))
+    dispatcher.start()
+    await until(lambda: len(delays) >= 4)
+    await dispatcher.aclose()
+    assert delays[:4] == [0.01, 0.02, 0.02, 0.02]
+
+
+async def test_failing_sink_does_not_affect_others(caplog: pytest.LogCaptureFixture) -> None:
+    broken = FakeSink("broken", fail_always=True)
+    healthy = FakeSink("healthy")
+    dispatcher = EventDispatcher([broken, healthy], **FAST)
+    dispatcher.start()
+    dispatcher.emit(event(1))
+    await healthy.delivered.wait()
+    with caplog.at_level(logging.WARNING, logger="marten.events"):
+        await dispatcher.aclose()
+    assert ips(healthy.events) == ["10.0.0.1"]
+    assert broken.events == []
+    assert broken.closed
+    assert "Event sink broken: 1 event(s) not delivered at shutdown" in caplog.text
+
+
+async def test_slow_sink_blocks_neither_emit_nor_other_sinks() -> None:
+    slow = FakeSink("slow")
+    slow.release.clear()
+    fast = FakeSink("fast")
+    dispatcher = EventDispatcher([slow, fast], **FAST)
+    dispatcher.start()
+    dispatcher.emit(event(1))
+    await fast.delivered.wait()
+    dispatcher.emit(event(2))
+    await until(lambda: len(fast.events) == 2)
+    assert slow.events == []
+    slow.release.set()
+    await until(lambda: len(slow.events) == 2)
+    await dispatcher.aclose()
+
+
+async def test_hanging_sink_is_cancelled_at_close_timeout() -> None:
+    hanging = FakeSink("hanging")
+    hanging.release.clear()
+    dispatcher = EventDispatcher([hanging], **{**FAST, "close_timeout": 0.05})
+    dispatcher.start()
+    dispatcher.emit(event(1))
+    await until(lambda: hanging.attempts == 1)
+    async with asyncio.timeout(1):
+        await dispatcher.aclose()
+    assert hanging.closed
+
+
+async def test_close_flushes_buffered_events() -> None:
+    sink = FakeSink()
+    dispatcher = EventDispatcher([sink], interval=60)
+    dispatcher.start()
+    dispatcher.emit(event(1))
+    dispatcher.emit(event(2))
+    async with asyncio.timeout(1):
+        await dispatcher.aclose()
+    assert ips(sink.events) == ["10.0.0.1", "10.0.0.2"]
+
+
+async def test_events_after_close_are_ignored() -> None:
+    sink = FakeSink()
+    dispatcher = EventDispatcher([sink], **FAST)
+    dispatcher.start()
+    await dispatcher.aclose()
+    await dispatcher.aclose()
+    dispatcher.emit(event(1))
+    dispatcher.start()
+    assert sink.events == []
+
+
+async def test_close_survives_a_sink_that_fails_to_close(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sink = FakeSink()
+
+    async def broken_close() -> None:
+        raise OSError
+
+    sink.aclose = broken_close  # type: ignore[method-assign]  # simulate a failing sink
+    dispatcher = EventDispatcher([sink], **FAST)
+    dispatcher.start()
+    with caplog.at_level(logging.WARNING, logger="marten.events"):
+        await dispatcher.aclose()
+    assert "Event sink fake failed to close" in caplog.text
+
+
+async def test_events_are_masked_before_sinks_see_them() -> None:
+    sink = FakeSink()
+    dispatcher = EventDispatcher([sink], Masker(["10.0.0.1"]), **FAST)
+    dispatcher.start()
+    dispatcher.emit(event(1))
+    await dispatcher.aclose()
+    assert ips(sink.events) == ["***"]
+
+
+async def test_without_sinks_nothing_happens() -> None:
+    dispatcher = EventDispatcher([])
+    assert not dispatcher.enabled
+    dispatcher.start()
+    dispatcher.emit(event(1))
+    assert dispatcher._tasks == []
+    await dispatcher.aclose()

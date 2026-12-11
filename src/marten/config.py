@@ -31,12 +31,10 @@ from pydantic_settings import (
 )
 
 from marten.durations import parse_duration
+from marten.events.sinks import SINK_TYPES
 
 SECRET_FIELDS = ("app_password_hash", "app_secret_key", "seq_api_key", "notify_urls")
 """Settings that may also be given as ``<NAME>_FILE`` and are never logged or shown."""
-
-KNOWN_EVENT_SINKS = ("seq",)
-"""Event sink names accepted in ``EVENT_SINKS``; replaced by the sink registry in M1-10."""
 
 MIN_SECRET_KEY_LENGTH = 32
 MIN_SALT_BYTES = 8
@@ -235,9 +233,9 @@ class Settings(BaseSettings):
         if not isinstance(items, list):
             return items
         names = list(dict.fromkeys(str(item).lower() for item in items))
-        unknown = [name for name in names if name not in KNOWN_EVENT_SINKS]
+        unknown = [name for name in names if name not in SINK_TYPES]
         if unknown:
-            available = ", ".join(KNOWN_EVENT_SINKS)
+            available = ", ".join(SINK_TYPES)
             msg = f"unknown event sink(s) {', '.join(unknown)}; available: {available}"
             raise ValueError(msg)
         return names
@@ -259,8 +257,7 @@ class Settings(BaseSettings):
             problems.append("APP_PASSWORD_HASH: required when AUTH_MODE=password")
         if self.auth_mode == "proxy" and not self.trusted_proxies:
             problems.append("TRUSTED_PROXIES: required when AUTH_MODE=proxy")
-        if "seq" in self.event_sinks and self.seq_url is None:
-            problems.append("SEQ_URL: required when EVENT_SINKS contains seq")
+        problems.extend(self._missing_sink_settings())
         if problems:
             raise ValueError("; ".join(problems))
         if self.ssh_key_path is None:
@@ -268,6 +265,15 @@ class Settings(BaseSettings):
         if self.ssh_known_hosts_path is None:
             self.ssh_known_hosts_path = self.config_dir / "ssh" / "known_hosts"
         return self
+
+    def _missing_sink_settings(self) -> list[str]:
+        """Problems for listed event sinks whose required settings are not set."""
+        return [
+            f"{setting.upper()}: required when EVENT_SINKS contains {name}"
+            for name in self.event_sinks
+            for setting in SINK_TYPES[name].required_settings
+            if getattr(self, setting) is None
+        ]
 
     @property
     def host_names(self) -> frozenset[str]:

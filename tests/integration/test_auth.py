@@ -28,8 +28,12 @@ from marten.auth.sessions import (
 from marten.config import ConfigurationError, load_settings
 from marten.db.models import LoginAttempt
 from marten.db.types import utcnow
+from marten.events import lifecycle
+from marten.events.model import EventType
+from marten.events.sinks import SinkType
 from marten.main import create_app
 from marten.web.security import CSRF_HEADER, is_public_route
+from tests.event_fakes import FakeSink
 
 PASSWORD = "correct horse battery staple"  # noqa: S105  # test-only password
 WRONG_PASSWORD = "wrong"  # noqa: S105  # test-only password
@@ -563,3 +567,20 @@ def test_proxy_mode_is_not_available_yet(auth_env: pytest.MonkeyPatch) -> None:
     auth_env.setenv("TRUSTED_PROXIES", "10.0.0.1")
     with pytest.raises(ConfigurationError, match="AUTH_MODE: proxy is not implemented yet"):
         new_app()
+
+
+async def test_wrong_password_emits_login_failed(
+    auth_env: pytest.MonkeyPatch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sink = FakeSink("seq")
+    fake_types = {"seq": SinkType(required_settings=(), create=lambda _settings: sink)}
+    monkeypatch.setattr(lifecycle, "SINK_TYPES", fake_types)
+    auth_env.setenv("EVENT_SINKS", "seq")
+    auth_env.setenv("SEQ_URL", "http://seq:5341")
+    async with running(new_app()) as client:
+        await submit_password(client, password=WRONG_PASSWORD)
+        await submit_password(client)
+    (event,) = sink.events
+    assert event.type == EventType.LOGIN_FAILED
+    assert event.properties["ClientIp"] == PEER
+    assert WRONG_PASSWORD not in repr(event)

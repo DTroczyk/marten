@@ -1,0 +1,59 @@
+# Event sinks
+
+Marten emits its own events for runs and for the app itself (run started, output lines, finished, failed, timed out, skipped, app errors, failed logins). **Event sinks** deliver these events to a central logging system. Central logging is optional: with `EVENT_SINKS` empty (the default) no events leave the app, and the per-run logs in the panel work the same either way.
+
+The event names, levels, message templates and properties are a public contract, described in [spec §5](spec.md#5-logs-and-event-sinks). Changing them needs an ADR. The design is in [ADR 0007](adr/0007-pluggable-event-sinks.md).
+
+## Choosing sinks
+
+`EVENT_SINKS` is a comma-separated list of sink names, for example `EVENT_SINKS=seq`. Several sinks can be listed to send every event to more than one system (for example while migrating). An unknown name, or a listed sink with a required setting missing, stops the app at startup with an error that names the setting.
+
+## Available sinks
+
+### `seq`
+
+Sends events to [Seq](https://datalust.co/seq) in the Compact Log Event Format (CLEF).
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `SEQ_URL` | yes | address of the Seq ingestion endpoint, e.g. `http://seq:5341` |
+| `SEQ_API_KEY` | no | sent as the `X-Seq-ApiKey` header; can be given as `SEQ_API_KEY_FILE` |
+
+- Batches are posted to `{SEQ_URL}/api/events/raw?clef` with `Content-Type: application/vnd.serilog.clef`, one JSON object per line.
+- Each event maps to `@t` (UTC timestamp), `@mt` (message template), `@l` (level), `@x` (exception, `AppError` only), `EventType`, and every property as a top-level field. A property not applicable to an event (for example `Script` on `LoginFailed`) is `null`.
+- `AppError` uses the app log message as its template, with `{` and `}` escaped, and carries the stack trace in `@x`.
+- When Seq is unreachable, answers HTTP 429 or a 5xx status, the batch is kept and retried. Any other 4xx answer (for example a wrong API key) is written to the app log with its status code and the batch is dropped, because retrying would not help.
+
+`compose.dev.yaml` starts a local Seq: events show up at http://localhost:5380.
+
+## How delivery works
+
+Every sink gets the same treatment from the dispatcher (`marten.events.dispatcher`):
+
+- Secret values are masked before events are built, and the dispatcher masks the app's own secret settings again as a safety net. Values shorter than 4 characters are not masked; a warning names the secret, never its value.
+- Each sink has its own buffer of up to 10,000 events. When it is full the oldest events are dropped; the number of dropped events is written to the app log at most once a minute and at shutdown.
+- Every second the sink's task sends the buffered events in batches of up to 500.
+- If sending fails, the batch is kept and retried after a delay that doubles up to 30 seconds. A slow or failing sink never delays the other sinks, runs or requests.
+- At shutdown the buffers are flushed for up to 5 seconds; events still not delivered are counted in the app log.
+- Errors logged by the app with an exception become `AppError` events. Errors from the event system itself are only written to the app log, so a broken sink cannot feed itself.
+
+## Adding a sink
+
+1. Add a module under `src/marten/events/sinks/`, e.g. `loki.py`, with a class that implements the `Sink` protocol from `marten.events.sinks.base`:
+   - a `name` attribute (the name used in `EVENT_SINKS`);
+   - `async send(batch)`: convert the events to the target's format and send them. Raise an exception when the batch should be retried (target unavailable); return normally when it was delivered or rejected for good (log the rejection without secrets);
+   - `async aclose()`: release connections.
+
+   Use the async API of the client library, never block the event loop, and never put secret values (API keys, tokens) into log messages or exceptions. Import `marten.config.Settings` only under `TYPE_CHECKING`: the settings module validates `EVENT_SINKS` against the registry, so a runtime import would be circular.
+2. Add a factory function `create_<name>_sink(settings) -> Sink` in the module.
+3. Add the sink's settings to `marten.config.Settings` with their own prefix (e.g. `LOKI_URL`, `LOKI_TOKEN`). Add secret settings to `SECRET_FIELDS` so they can come from `<NAME>_FILE` and are masked.
+4. Register it in `SINK_TYPES` in `src/marten/events/sinks/__init__.py`, listing the settings that must be set when the sink is enabled:
+
+   ```python
+   "loki": SinkType(required_settings=("loki_url",), create=loki.create_loki_sink),
+   ```
+
+5. Write tests: the payload format, the authentication headers, retry on unavailability and the drop on permanent rejection (see `tests/unit/test_seq_sink.py`).
+6. Document the sink and its settings in this file and in spec §6.
+
+No other code changes: the dispatcher, the masking and the event contract are shared by all sinks.

@@ -13,6 +13,7 @@ from marten.auth.sessions import SessionManager
 from marten.config import Settings, load_settings
 from marten.db.engine import create_engine, create_sessionmaker, database_url
 from marten.db.migrate import upgrade_database
+from marten.events.lifecycle import running_events
 from marten.manifest import ManifestRegistry
 from marten.web import health, home, login
 from marten.web.rendering import STATIC_DIR, create_templates
@@ -41,7 +42,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.db_engine = engine
     app.state.db_sessionmaker = create_sessionmaker(engine)
     try:
-        async with manifest_registry(app):
+        async with running_events(settings) as events, manifest_registry(app):
+            app.state.events = events
             yield
     finally:
         await engine.dispose()

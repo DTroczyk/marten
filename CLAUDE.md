@@ -40,7 +40,7 @@ The UI itself is multilingual (spec §10): UI strings are written in English in 
 | Notifications | Apprise (M2) |
 | Lint / format | ruff |
 | Types | mypy `--strict` |
-| Tests | pytest, pytest-asyncio, coverage, httpx (test client); Playwright for e2e (M3) |
+| Tests | pytest, pytest-asyncio, coverage, httpx (test client; also the HTTP client of the Seq sink); Playwright for e2e (M3) |
 | Container | multi-stage Dockerfile, non-root user, docker compose |
 
 Do not add dependencies that are not listed here without asking the maintainer first. Explain why the dependency is needed and what the alternative is.
