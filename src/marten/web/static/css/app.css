@@ -1,0 +1,10 @@
+/* Marten styles on top of Pico.css. Mobile-first: the defaults target small screens. */
+
+.narrow {
+  max-width: 24rem;
+  margin: 2rem auto;
+}
+
+.error {
+  color: var(--pico-del-color);
+}

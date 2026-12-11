@@ -1,0 +1,565 @@
+"""Tests for login, sessions, CSRF, rate limiting and route protection through the app."""
+
+import asyncio
+import logging
+import re
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+from argon2 import PasswordHasher
+from fastapi import FastAPI
+from fastapi.routing import APIRoute, iter_route_contexts
+from sqlalchemy import select
+from starlette.routing import Mount
+
+from marten.auth.ratelimit import MAX_FAILED_ATTEMPTS, WINDOW
+from marten.auth.sessions import (
+    LOGIN_FORM_COOKIE,
+    LOGIN_FORM_MAX_AGE,
+    SESSION_COOKIE,
+    SessionManager,
+    new_session,
+)
+from marten.config import ConfigurationError, load_settings
+from marten.db.models import LoginAttempt
+from marten.db.types import utcnow
+from marten.main import create_app
+from marten.web.security import CSRF_HEADER, is_public_route
+
+PASSWORD = "correct horse battery staple"  # noqa: S105  # test-only password
+WRONG_PASSWORD = "wrong"  # noqa: S105  # test-only password
+# Cheap parameters keep the tests fast; verification reads them from the hash.
+PASSWORD_HASH = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1).hash(PASSWORD)
+PEER = "203.0.113.5"
+PUBLIC_PATHS = {"/login", "/health"}
+
+_CSRF_FIELD_RE = re.compile(r'name="csrf_token" value="([^"]+)"')
+
+
+@pytest.fixture
+def auth_env(env: pytest.MonkeyPatch, tmp_path: Path) -> pytest.MonkeyPatch:
+    """A valid environment with a real password hash and a temporary data directory."""
+    env.setenv("APP_PASSWORD_HASH", PASSWORD_HASH)
+    env.setenv("DATA_DIR", str(tmp_path))
+    return env
+
+
+@asynccontextmanager
+async def running(
+    app: FastAPI, base_url: str = "http://test", peer: str = PEER
+) -> AsyncIterator[httpx.AsyncClient]:
+    """Start the app (database included) and yield a client connecting from ``peer``."""
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app, client=(peer, 40000))
+        async with httpx.AsyncClient(transport=transport, base_url=base_url) as client:
+            yield client
+
+
+def new_app() -> FastAPI:
+    return create_app(load_settings())
+
+
+def csrf_token_in(html: str) -> str:
+    match = _CSRF_FIELD_RE.search(html)
+    assert match is not None, "page has no CSRF field"
+    return match.group(1)
+
+
+def set_cookie(response: httpx.Response, cookie: str = SESSION_COOKIE) -> dict[str, str]:
+    """The value and attributes of a ``Set-Cookie`` header, attribute names lower-cased."""
+    for header in response.headers.get_list("set-cookie"):
+        name, _, rest = header.partition("=")
+        if name == cookie:
+            value, *attributes = rest.split(";")
+            parsed = {"value": value}
+            for attribute in attributes:
+                key, _, attribute_value = attribute.strip().partition("=")
+                parsed[key.lower()] = attribute_value
+            return parsed
+    raise AssertionError(f"cookie {cookie} not set")
+
+
+async def submit_password(
+    client: httpx.AsyncClient,
+    password: str = PASSWORD,
+    prefix: str = "",
+    headers: dict[str, str] | None = None,
+    **fields: str,
+) -> httpx.Response:
+    page = await client.get(f"{prefix}/login")
+    data = {"csrf_token": csrf_token_in(page.text), "password": password, **fields}
+    return await client.post(f"{prefix}/login", data=data, headers=headers)
+
+
+async def sign_in(client: httpx.AsyncClient, prefix: str = "") -> str:
+    """Log in and return the CSRF token of the signed-in session."""
+    response = await submit_password(client, prefix=prefix)
+    assert response.status_code == 303
+    home = await client.get(f"{prefix}/")
+    assert home.status_code == 200
+    return csrf_token_in(home.text)
+
+
+async def attempts(app: FastAPI) -> list[str]:
+    async with app.state.db_sessionmaker() as session:
+        result = await session.execute(select(LoginAttempt.client_ip))
+        return list(result.scalars())
+
+
+# --- login and logout --------------------------------------------------------------------
+
+
+async def test_login_page_sets_a_login_form_cookie(auth_env: pytest.MonkeyPatch) -> None:
+    async with running(new_app()) as client:
+        response = await client.get("/login")
+    assert response.status_code == 200
+    assert 'type="password"' in response.text
+    assert '<html lang="en">' in response.text
+    cookie = set_cookie(response, LOGIN_FORM_COOKIE)
+    assert "httponly" in cookie
+    assert cookie["samesite"].lower() == "strict"
+    assert cookie["path"] == "/"
+    assert cookie["max-age"] == str(int(LOGIN_FORM_MAX_AGE.total_seconds()))
+    assert "secure" not in cookie
+    assert SESSION_COOKIE not in response.headers["set-cookie"]
+
+
+async def test_login_page_keeps_an_existing_login_form_cookie(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    async with running(new_app()) as client:
+        first = await client.get("/login")
+        second = await client.get("/login")
+    assert "set-cookie" not in second.headers
+    assert csrf_token_in(first.text) == csrf_token_in(second.text)
+
+
+async def test_successful_login_signs_in_with_a_new_csrf_token(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    async with running(new_app()) as client:
+        anonymous_token = csrf_token_in((await client.get("/login")).text)
+        response = await client.post(
+            "/login", data={"csrf_token": anonymous_token, "password": PASSWORD}
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == "/"
+        cookie = set_cookie(response)
+        assert "httponly" in cookie
+        assert cookie["samesite"].lower() == "strict"
+        assert cookie["path"] == "/"
+        assert cookie["max-age"] == str(7 * 24 * 3600)
+        assert "secure" not in cookie
+        assert set_cookie(response, LOGIN_FORM_COOKIE)["max-age"] == "0"
+        home = await client.get("/")
+    assert home.status_code == 200
+    assert "Signed in" in home.text
+    signed_in_token = csrf_token_in(home.text)
+    assert signed_in_token != anonymous_token
+    assert f'"X-CSRF-Token": "{signed_in_token}"' in home.text
+
+
+async def test_login_page_never_replaces_the_session_cookie(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    async with running(new_app()) as client:
+        await sign_in(client)
+        session = client.cookies[SESSION_COOKIE]
+        # Like a link from another site: SameSite=Strict keeps the session cookie back.
+        client.cookies.clear()
+        page = await client.get("/login")
+        assert page.status_code == 200
+        assert SESSION_COOKIE not in page.headers["set-cookie"]
+        home = await client.get("/", headers={"Cookie": f"{SESSION_COOKIE}={session}"})
+    assert home.status_code == 200
+
+
+async def test_signed_in_user_is_sent_on_from_the_login_page(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    async with running(new_app()) as client:
+        await sign_in(client)
+        response = await client.get("/login")
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+
+
+@pytest.mark.parametrize(
+    ("next_value", "expected"),
+    [("/marten/runs?page=2", "/marten/runs?page=2"), ("//evil.example/", "/marten/")],
+)
+async def test_login_redirects_only_to_safe_next(
+    auth_env: pytest.MonkeyPatch, next_value: str, expected: str
+) -> None:
+    auth_env.setenv("BASE_PATH", "/marten")
+    async with running(new_app()) as client:
+        response = await submit_password(client, prefix="/marten", next=next_value)
+    assert response.status_code == 303
+    assert response.headers["location"] == expected
+
+
+async def test_login_form_carries_next(auth_env: pytest.MonkeyPatch) -> None:
+    async with running(new_app()) as client:
+        page = await client.get("/login", params={"next": "/runs"})
+        unsafe = await client.get("/login", params={"next": "https://evil.example"})
+    assert 'name="next" value="/runs"' in page.text
+    assert 'name="next"' not in unsafe.text
+
+
+async def test_wrong_password_is_rejected_recorded_and_logged(
+    auth_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    app = new_app()
+    async with running(app) as client:
+        with caplog.at_level(logging.WARNING):
+            response = await submit_password(client, password=WRONG_PASSWORD)
+        assert response.status_code == 401
+        assert "Wrong password." in response.text
+        assert "set-cookie" not in response.headers
+        assert (await client.get("/")).status_code == 303
+        assert await attempts(app) == [PEER]
+    assert f"Failed login from {PEER}" in caplog.text
+    assert WRONG_PASSWORD not in caplog.text
+
+
+async def test_logout_clears_the_session(auth_env: pytest.MonkeyPatch) -> None:
+    async with running(new_app()) as client:
+        token = await sign_in(client)
+        response = await client.post("/logout", data={"csrf_token": token})
+        assert response.status_code == 303
+        assert response.headers["location"] == "/login"
+        assert set_cookie(response)["max-age"] == "0"
+        assert (await client.get("/")).status_code == 303
+
+
+async def test_routes_and_assets_live_under_base_path(auth_env: pytest.MonkeyPatch) -> None:
+    auth_env.setenv("BASE_PATH", "/marten")
+    async with running(new_app()) as client:
+        page = await client.get("/marten/login")
+        assert set_cookie(page, LOGIN_FORM_COOKIE)["path"] == "/marten"
+        assert 'action="/marten/login"' in page.text
+        assert 'href="/marten/static/vendor/pico/pico.min.css"' in page.text
+        css = await client.get("/marten/static/vendor/pico/pico.min.css")
+        assert css.status_code == 200
+        assert "Pico CSS" in css.text
+        assert (await client.get("/marten/static/css/app.css")).status_code == 200
+
+        signed_in = await submit_password(client, prefix="/marten")
+        assert set_cookie(signed_in)["path"] == "/marten"
+        home = await client.get("/marten/")
+        token = csrf_token_in(home.text)
+        assert 'action="/marten/logout"' in home.text
+        response = await client.post("/marten/logout", data={"csrf_token": token})
+        assert response.headers["location"] == "/marten/login"
+
+
+# --- cookie attributes -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("setting", "base_url", "trusted", "forwarded_proto", "secure"),
+    [
+        ("auto", "http://test", None, None, False),
+        ("auto", "https://test", None, None, True),
+        ("auto", "http://test", PEER, "https", True),
+        ("auto", "http://test", None, "https", False),
+        ("auto", "http://test", "10.0.0.0/8", "https", False),
+        ("true", "http://test", None, None, True),
+        ("false", "https://test", None, None, False),
+    ],
+)
+async def test_secure_attribute(
+    auth_env: pytest.MonkeyPatch,
+    setting: str,
+    base_url: str,
+    trusted: str | None,
+    forwarded_proto: str | None,
+    secure: bool,
+) -> None:
+    auth_env.setenv("SESSION_COOKIE_SECURE", setting)
+    if trusted:
+        auth_env.setenv("TRUSTED_PROXIES", trusted)
+    headers = {"X-Forwarded-Proto": forwarded_proto} if forwarded_proto else {}
+    async with running(new_app(), base_url=base_url) as client:
+        response = await client.get("/login", headers=headers)
+    assert ("secure" in set_cookie(response, LOGIN_FORM_COOKIE)) is secure
+
+
+async def test_session_max_age_sets_cookie_lifetime(auth_env: pytest.MonkeyPatch) -> None:
+    auth_env.setenv("SESSION_MAX_AGE", "12h")
+    async with running(new_app()) as client:
+        response = await submit_password(client)
+    assert set_cookie(response)["max-age"] == str(12 * 3600)
+
+
+# --- session validity --------------------------------------------------------------------
+
+
+async def test_expired_session_is_rejected(
+    auth_env: pytest.MonkeyPatch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth_env.setenv("SESSION_MAX_AGE", "1h")
+    manager = SessionManager(load_settings())
+    with monkeypatch.context() as patch:
+        two_hours_ago = time.time() - 7200
+        patch.setattr(time, "time", lambda: two_hours_ago)
+        expired = manager.encode(new_session(subject="owner"))
+    fresh = manager.encode(new_session(subject="owner"))
+    async with running(new_app()) as client:
+        assert (
+            await client.get("/", headers={"Cookie": f"{SESSION_COOKIE}={fresh}"})
+        ).status_code == 200
+        response = await client.get("/", headers={"Cookie": f"{SESSION_COOKIE}={expired}"})
+    assert response.status_code == 303
+
+
+async def test_tampered_session_is_rejected(auth_env: pytest.MonkeyPatch) -> None:
+    async with running(new_app()) as client:
+        await sign_in(client)
+        cookie = client.cookies[SESSION_COOKIE]
+        client.cookies.clear()
+        tampered = cookie[:-1] + ("A" if cookie[-1] != "A" else "B")
+        response = await client.get("/", headers={"Cookie": f"{SESSION_COOKIE}={tampered}"})
+    assert response.status_code == 303
+
+
+async def test_anonymous_session_does_not_authenticate(auth_env: pytest.MonkeyPatch) -> None:
+    async with running(new_app()) as client:
+        await client.get("/login")
+        response = await client.get("/")
+    assert response.status_code == 303
+
+
+# --- CSRF --------------------------------------------------------------------------------
+
+
+async def test_login_without_csrf_token_is_forbidden(auth_env: pytest.MonkeyPatch) -> None:
+    async with running(new_app()) as client:
+        await client.get("/login")
+        missing = await client.post("/login", data={"password": PASSWORD})
+        wrong = await client.post("/login", data={"password": PASSWORD, "csrf_token": "nope"})
+        assert (await client.get("/")).status_code == 303
+    assert missing.status_code == 403
+    assert wrong.status_code == 403
+    assert "The form expired" in wrong.text
+
+
+async def test_csrf_token_requires_the_login_form_cookie(auth_env: pytest.MonkeyPatch) -> None:
+    async with running(new_app()) as client:
+        token = csrf_token_in((await client.get("/login")).text)
+        client.cookies.clear()
+        response = await client.post("/login", data={"password": PASSWORD, "csrf_token": token})
+    assert response.status_code == 403
+    assert SESSION_COOKIE not in response.headers["set-cookie"]
+
+
+async def test_session_token_is_not_accepted_by_the_login_form(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    async with running(new_app()) as client:
+        session_token = await sign_in(client)
+        response = await client.post(
+            "/login", data={"password": PASSWORD, "csrf_token": session_token}
+        )
+    assert response.status_code == 403
+
+
+async def test_expired_login_form_is_shown_again_with_a_new_token(
+    auth_env: pytest.MonkeyPatch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with running(new_app()) as client:
+        two_hours_ago = time.time() - 7200
+        with monkeypatch.context() as patch:
+            patch.setattr(time, "time", lambda: two_hours_ago)
+            page = await client.get("/login")
+        old_cookie = set_cookie(page, LOGIN_FORM_COOKIE)["value"]
+        old_token = csrf_token_in(page.text)
+        client.cookies.clear()
+        expired = await client.post(
+            "/login",
+            data={"password": PASSWORD, "csrf_token": old_token, "next": "/runs"},
+            headers={"Cookie": f"{LOGIN_FORM_COOKIE}={old_cookie}"},
+        )
+        assert expired.status_code == 403
+        assert "The form expired. Please try again." in expired.text
+        assert 'name="next" value="/runs"' in expired.text
+        new_token = csrf_token_in(expired.text)
+        assert new_token != old_token
+        assert SESSION_COOKIE not in expired.headers["set-cookie"]
+        retry = await client.post(
+            "/login", data={"password": PASSWORD, "csrf_token": new_token, "next": "/runs"}
+        )
+    assert retry.status_code == 303
+    assert retry.headers["location"] == "/runs"
+
+
+async def test_other_routes_keep_the_plain_csrf_error(auth_env: pytest.MonkeyPatch) -> None:
+    async with running(new_app()) as client:
+        await sign_in(client)
+        response = await client.post("/logout", data={"csrf_token": "nope"})
+    assert response.status_code == 403
+    assert response.json() == {"detail": "CSRF token missing or invalid"}
+
+
+async def test_htmx_header_carries_the_csrf_token(auth_env: pytest.MonkeyPatch) -> None:
+    async with running(new_app()) as client:
+        token = await sign_in(client)
+        wrong = await client.post("/logout", headers={CSRF_HEADER: "nope", "HX-Request": "true"})
+        assert wrong.status_code == 403
+        missing = await client.post("/logout")
+        assert missing.status_code == 403
+        response = await client.post("/logout", headers={CSRF_HEADER: token})
+    assert response.status_code == 303
+
+
+async def test_form_token_from_another_session_is_forbidden(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    app = new_app()
+    async with running(app) as first:
+        transport = httpx.ASGITransport(app=app, client=(PEER, 40001))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as second:
+            other_token = await sign_in(second)
+        await sign_in(first)
+        response = await first.post("/logout", data={"csrf_token": other_token})
+    assert response.status_code == 403
+
+
+# --- rate limiting -----------------------------------------------------------------------
+
+
+async def test_five_failures_block_the_client_ip(auth_env: pytest.MonkeyPatch) -> None:
+    app = new_app()
+    async with running(app) as client:
+        for _ in range(MAX_FAILED_ATTEMPTS):
+            assert (await submit_password(client, password=WRONG_PASSWORD)).status_code == 401
+        blocked = await submit_password(client)
+        assert blocked.status_code == 429
+        assert 0 < int(blocked.headers["retry-after"]) <= WINDOW.total_seconds()
+        assert "Too many failed attempts" in blocked.text
+        assert "set-cookie" not in blocked.headers
+        assert len(await attempts(app)) == MAX_FAILED_ATTEMPTS
+    async with running(app, peer="198.51.100.20") as other:
+        assert (await submit_password(other)).status_code == 303
+
+
+async def test_concurrent_guesses_cannot_exceed_the_limit(auth_env: pytest.MonkeyPatch) -> None:
+    app = new_app()
+    async with running(app) as client:
+        token = csrf_token_in((await client.get("/login")).text)
+        data = {"csrf_token": token, "password": WRONG_PASSWORD}
+        responses = await asyncio.gather(
+            *(client.post("/login", data=data) for _ in range(3 * MAX_FAILED_ATTEMPTS))
+        )
+        assert len(await attempts(app)) == MAX_FAILED_ATTEMPTS
+    statuses = sorted(response.status_code for response in responses)
+    assert statuses == [401] * MAX_FAILED_ATTEMPTS + [429] * (2 * MAX_FAILED_ATTEMPTS)
+
+
+async def test_failures_expire_after_the_window(auth_env: pytest.MonkeyPatch) -> None:
+    app = new_app()
+    async with running(app) as client:
+        old = utcnow() - WINDOW - timedelta(seconds=1)
+        async with app.state.db_sessionmaker() as session:
+            session.add_all(
+                LoginAttempt(client_ip=PEER, attempted_at=old) for _ in range(MAX_FAILED_ATTEMPTS)
+            )
+            await session.commit()
+        assert (await submit_password(client, password=WRONG_PASSWORD)).status_code == 401
+        # The failure above also deleted the expired attempts.
+        assert await attempts(app) == [PEER]
+        assert (await submit_password(client)).status_code == 303
+
+
+async def test_forwarded_for_from_trusted_proxy_names_the_client(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    auth_env.setenv("TRUSTED_PROXIES", PEER)
+    app = new_app()
+    async with running(app) as client:
+        await submit_password(
+            client, password=WRONG_PASSWORD, headers={"X-Forwarded-For": "198.51.100.7"}
+        )
+        assert await attempts(app) == ["198.51.100.7"]
+
+
+async def test_forwarded_for_from_untrusted_peer_is_ignored(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    app = new_app()
+    async with running(app) as client:
+        for index in range(MAX_FAILED_ATTEMPTS):
+            spoofed = {"X-Forwarded-For": f"198.51.100.{index}"}
+            await submit_password(client, password=WRONG_PASSWORD, headers=spoofed)
+        assert await attempts(app) == [PEER] * MAX_FAILED_ATTEMPTS
+        blocked = await submit_password(client, headers={"X-Forwarded-For": "198.51.100.99"})
+    assert blocked.status_code == 429
+
+
+# --- route protection --------------------------------------------------------------------
+
+
+async def test_unauthenticated_page_load_redirects_to_login_with_next(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    auth_env.setenv("BASE_PATH", "/marten")
+    async with running(new_app()) as client:
+        response = await client.get("/marten/", params={"tab": "runs"})
+    assert response.status_code == 303
+    assert response.headers["location"] == "/marten/login?next=%2Fmarten%2F%3Ftab%3Druns"
+
+
+async def test_unauthenticated_htmx_request_gets_hx_redirect(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    async with running(new_app()) as client:
+        response = await client.get("/", headers={"HX-Request": "true"})
+    assert response.status_code == 401
+    assert response.headers["hx-redirect"] == "/login"
+
+
+async def test_every_route_except_public_ones_requires_authentication(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    auth_env.setenv("BASE_PATH", "/marten")
+    app = new_app()
+    public_paths: set[str] = set()
+    async with running(app) as client:
+        # Included routers are resolved to the routes they serve, with the prefix applied.
+        for route in iter_route_contexts(app.routes):
+            if isinstance(route.original_route, Mount):
+                assert route.name == "static"
+                continue
+            assert isinstance(route.original_route, APIRoute), (
+                f"{route.original_route} bypasses the app dependencies"
+            )
+            assert route.path is not None
+            if is_public_route(route):
+                public_paths.add(route.path.removeprefix("/marten"))
+                continue
+            path = re.sub(r"\{[^}]+\}", "x", route.path)
+            for method in route.methods or ():
+                response = await client.request(method, path)
+                if method in ("GET", "HEAD"):
+                    assert response.status_code == 303, f"{method} {path}"
+                    assert response.headers["location"].startswith("/marten/login")
+                else:
+                    assert response.status_code == 401, f"{method} {path}"
+    assert public_paths == PUBLIC_PATHS
+
+
+async def test_health_stays_public(auth_env: pytest.MonkeyPatch) -> None:
+    async with running(new_app()) as client:
+        assert (await client.get("/health")).status_code == 200
+
+
+def test_proxy_mode_is_not_available_yet(auth_env: pytest.MonkeyPatch) -> None:
+    auth_env.setenv("AUTH_MODE", "proxy")
+    auth_env.setenv("TRUSTED_PROXIES", "10.0.0.1")
+    with pytest.raises(ConfigurationError, match="AUTH_MODE: proxy is not implemented yet"):
+        new_app()

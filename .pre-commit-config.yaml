@@ -1,5 +1,7 @@
 # Same checks as `make check`, run on commit. ruff and mypy come from the
 # project's locked dev dependencies, so local, hook and CI versions match.
+# Vendored third-party files are kept byte-for-byte as released.
+exclude: ^src/marten/web/static/vendor/
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
