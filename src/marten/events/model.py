@@ -11,7 +11,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Literal
 
-from marten.masking import Masker
+from marten.masking import Masker, escape_braces
 
 APPLICATION = "Marten"
 """Value of the ``Application`` property on every event."""
@@ -236,11 +236,10 @@ def app_error(message: str, exception: str, *, timestamp: datetime | None = None
 
     The message becomes the template with its braces escaped, so it has no placeholders.
     """
-    template = message.replace("{", "{{").replace("}", "}}")
     return _event(
         EventType.APP_ERROR,
         EventLevel.ERROR,
-        template,
+        escape_braces(message),
         timestamp=timestamp,
         exception=exception,
     )

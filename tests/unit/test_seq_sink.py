@@ -12,9 +12,24 @@ import httpx
 import pytest
 
 from marten.config import load_settings
-from marten.events.model import Event, PropertyValue, app_error, login_failed, run_failed
+from marten.events.model import (
+    Event,
+    EventLevel,
+    EventType,
+    PropertyValue,
+    app_error,
+    login_failed,
+    run_failed,
+)
 from marten.events.sinks import SINK_TYPES
-from marten.events.sinks.seq import SeqSink, SeqUnavailableError, create_seq_sink, to_clef
+from marten.events.sinks.base import SinkUnavailableError
+from marten.events.sinks.seq import (
+    MAX_STRING_LENGTH,
+    SeqSink,
+    create_seq_sink,
+    request_bodies,
+    to_clef,
+)
 
 API_KEY = "seq-api-key-for-tests"
 WHEN = datetime(2026, 12, 11, 8, 30, 15, 123000, tzinfo=UTC)
@@ -109,15 +124,15 @@ def test_exception_and_at_properties_in_clef() -> None:
     assert to_clef(odd)["@@odd"] == 1
 
 
-@pytest.mark.parametrize("status", [429, 500, 503])
+@pytest.mark.parametrize("status", [401, 403, 404, 429, 500, 503])
 async def test_unavailable_seq_raises_for_retry(status: int) -> None:
     _, sink, _ = recording(status)
-    with pytest.raises(SeqUnavailableError, match=str(status)):
+    with pytest.raises(SinkUnavailableError, match=str(status)):
         await sink.send([login_failed("::1")])
     await sink.aclose()
 
 
-@pytest.mark.parametrize("status", [400, 401, 413])
+@pytest.mark.parametrize("status", [400, 413, 422])
 async def test_rejected_batch_is_dropped_and_logged_without_key(
     status: int, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -125,7 +140,7 @@ async def test_rejected_batch_is_dropped_and_logged_without_key(
     with caplog.at_level(logging.ERROR, logger="marten.events"):
         await sink.send([login_failed("::1")])
     await sink.aclose()
-    assert f"Seq rejected 1 event(s) with HTTP {status}; dropped them" in caplog.text
+    assert f"Seq rejected 1 event(s), last with HTTP {status}; dropped them" in caplog.text
     assert API_KEY not in caplog.text
 
 
@@ -134,7 +149,7 @@ async def test_connection_refused_raises() -> None:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     sink = SeqSink(f"http://127.0.0.1:{port}")
-    with pytest.raises(httpx.ConnectError):
+    with pytest.raises(SinkUnavailableError, match="cannot reach Seq"):
         await sink.send([login_failed("::1")])
     await sink.aclose()
 
@@ -188,3 +203,56 @@ def test_seq_is_registered_and_built_from_settings(env: pytest.MonkeyPatch) -> N
 def test_seq_sink_needs_url(env: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValueError, match="SEQ_URL"):
         create_seq_sink(load_settings())
+
+
+async def test_rejections_are_logged_at_most_once_a_minute(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _, sink, _ = recording(400)
+    with caplog.at_level(logging.ERROR, logger="marten.events"):
+        for _ in range(3):
+            await sink.send([login_failed("::1")])
+    await sink.aclose()
+    assert len([r for r in caplog.records if "rejected" in r.getMessage()]) == 1
+
+
+async def test_lone_surrogates_are_sent_escaped() -> None:
+    requests, sink, _ = recording()
+    name = b"report-\xff.txt".decode("utf-8", "surrogateescape")
+    failure = app_error(f"cannot open {name}", f"FileNotFoundError: {name}", timestamp=WHEN)
+    await sink.send([failure])
+    await sink.aclose()
+    (line,) = lines(requests[0])
+    assert line["@mt"] == "cannot open report-\\udcff.txt"
+    assert line["@x"] == "FileNotFoundError: report-\\udcff.txt"
+
+
+def test_very_long_strings_are_truncated() -> None:
+    long_line = "x" * (MAX_STRING_LENGTH + 10)
+    event = Event(EventType.RUN_OUTPUT, EventLevel.INFORMATION, "{Line}", {"Line": long_line}, WHEN)
+    value = to_clef(event)["Line"]
+    assert isinstance(value, str)
+    assert value == "x" * MAX_STRING_LENGTH + "... [truncated 10 characters]"
+
+
+def test_large_batches_are_split_by_size() -> None:
+    batch = [login_failed(f"10.0.0.{n}", timestamp=WHEN) for n in range(10)]
+    line_size = len(request_bodies(batch[:1]).__next__())
+    bodies = list(request_bodies(batch, max_bytes=line_size * 4))
+    assert [body.count(b"\n") for body in bodies] == [4, 4, 2]
+    assert all(len(body) <= line_size * 4 for body in bodies)
+    oversized = list(request_bodies(batch[:2], max_bytes=10))
+    assert [body.count(b"\n") for body in oversized] == [1, 1]
+
+
+async def test_sink_posts_one_request_per_body() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(201)
+
+    sink = SeqSink("http://seq", transport=httpx.MockTransport(handler), max_request_bytes=10)
+    await sink.send([login_failed("::1"), login_failed("::2")])
+    await sink.aclose()
+    assert [len(lines(request)) for request in requests] == [1, 1]

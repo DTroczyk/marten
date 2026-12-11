@@ -16,6 +16,7 @@ from marten.db.migrate import upgrade_database
 from marten.events.lifecycle import running_events
 from marten.manifest import ManifestRegistry
 from marten.web import health, home, login
+from marten.web.errors import UnhandledErrorMiddleware
 from marten.web.rendering import STATIC_DIR, create_templates
 from marten.web.security import (
     AuthenticationRequired,
@@ -79,6 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.templates = create_templates()
     app.add_exception_handler(AuthenticationRequired, handle_authentication_required)
     app.add_exception_handler(InvalidCsrfToken, login.handle_invalid_csrf_token)
+    app.add_middleware(UnhandledErrorMiddleware)
 
     prefix = settings.base_path
     app.include_router(health.router, prefix=prefix)

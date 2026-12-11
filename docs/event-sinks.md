@@ -22,7 +22,8 @@ Sends events to [Seq](https://datalust.co/seq) in the Compact Log Event Format (
 - Batches are posted to `{SEQ_URL}/api/events/raw?clef` with `Content-Type: application/vnd.serilog.clef`, one JSON object per line.
 - Each event maps to `@t` (UTC timestamp), `@mt` (message template), `@l` (level), `@x` (exception, `AppError` only), `EventType`, and every property as a top-level field. A property not applicable to an event (for example `Script` on `LoginFailed`) is `null`.
 - `AppError` uses the app log message as its template, with `{` and `}` escaped, and carries the stack trace in `@x`.
-- When Seq is unreachable, answers HTTP 429 or a 5xx status, the batch is kept and retried. Any other 4xx answer (for example a wrong API key) is written to the app log with its status code and the batch is dropped, because retrying would not help.
+- When Seq is unreachable or answers HTTP 401, 403, 404, 429 or a 5xx status, the batch is kept and retried (401/403/404 usually mean a wrong API key or URL, which can be fixed without losing events); the failure and the recovery are each logged once. Any other 4xx answer (for example 400 or 413) drops the batch, because retrying would not help; such drops are logged with the status code at most once a minute, with a count.
+- A request body is at most 1 MB; larger batches are split into several requests. If a later request of a batch fails, the batch is retried whole, so a few events may arrive twice. String values longer than 64 KB are cut and marked `... [truncated N characters]`, and characters that cannot be encoded as UTF-8 (such as undecodable file names) are sent as `\udcxx` escapes.
 
 `compose.dev.yaml` starts a local Seq: events show up at http://localhost:5380.
 
@@ -30,18 +31,18 @@ Sends events to [Seq](https://datalust.co/seq) in the Compact Log Event Format (
 
 Every sink gets the same treatment from the dispatcher (`marten.events.dispatcher`):
 
-- Secret values are masked before events are built, and the dispatcher masks the app's own secret settings again as a safety net. Values shorter than 4 characters are not masked; a warning names the secret, never its value.
+- Secret values are masked before events are built, and the dispatcher masks the app's own secret settings again as a safety net. Values shorter than 4 characters are not masked; a warning names the secret, never its value. Each URL in `NOTIFY_URLS` is masked on its own too. A secret containing `{` or `}` is also masked in its escaped form inside message templates.
 - Each sink has its own buffer of up to 10,000 events. When it is full the oldest events are dropped; the number of dropped events is written to the app log at most once a minute and at shutdown.
 - Every second the sink's task sends the buffered events in batches of up to 500.
-- If sending fails, the batch is kept and retried after a delay that doubles up to 30 seconds. A slow or failing sink never delays the other sinks, runs or requests.
+- If a sink reports its target unavailable, the batch is kept and retried after a delay that doubles up to 30 seconds. Any other error while sending drops that batch (sending the same events again would fail the same way); such drops are logged at most once a minute, with a count. A slow or failing sink never delays the other sinks, runs or requests.
 - At shutdown the buffers are flushed for up to 5 seconds; events still not delivered are counted in the app log.
-- Errors logged by the app with an exception become `AppError` events. Errors from the event system itself are only written to the app log, so a broken sink cannot feed itself.
+- Errors logged by the app with an exception become `AppError` events, including unhandled exceptions in requests (the client gets a plain 500 without details). Errors from the event system itself are only written to the app log, so a broken sink cannot feed itself.
 
 ## Adding a sink
 
 1. Add a module under `src/marten/events/sinks/`, e.g. `loki.py`, with a class that implements the `Sink` protocol from `marten.events.sinks.base`:
    - a `name` attribute (the name used in `EVENT_SINKS`);
-   - `async send(batch)`: convert the events to the target's format and send them. Raise an exception when the batch should be retried (target unavailable); return normally when it was delivered or rejected for good (log the rejection without secrets);
+   - `async send(batch)`: convert the events to the target's format and send them. Raise `SinkUnavailableError` (from the same module) when the batch should be retried because the target is unavailable; return normally when it was delivered or rejected for good (log the rejection without secrets, throttled). Any other exception drops the batch. Exception messages go to the app log, so they must not contain secrets;
    - `async aclose()`: release connections.
 
    Use the async API of the client library, never block the event loop, and never put secret values (API keys, tokens) into log messages or exceptions. Import `marten.config.Settings` only under `TYPE_CHECKING`: the settings module validates `EVENT_SINKS` against the registry, so a runtime import would be circular.

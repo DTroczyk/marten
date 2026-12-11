@@ -110,3 +110,13 @@ def test_create_dispatcher_builds_the_listed_sinks(
     assert dispatcher.enabled
     assert [type(c.sink) for c in dispatcher._channels] == [SeqSink]
     assert "SEQ_API_KEY is too short to be masked in events" in caplog.text
+
+
+def test_each_notify_url_is_masked_on_its_own(env: pytest.MonkeyPatch) -> None:
+    env.setenv("EVENT_SINKS", "seq")
+    env.setenv("SEQ_URL", "http://seq:5341")
+    env.setenv("NOTIFY_URLS", "discord://hook-one/token-one, ntfy://topic-two")
+    dispatcher = lifecycle.create_dispatcher(load_settings())
+    masker = dispatcher._masker
+    assert masker.mask("posting to ntfy://topic-two failed") == "posting to *** failed"
+    assert masker.mask("discord://hook-one/token-one") == "***"

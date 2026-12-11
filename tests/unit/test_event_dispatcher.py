@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from marten.events.dispatcher import EventDispatcher
-from marten.events.model import Event, login_failed
+from marten.events.model import Event, app_error, login_failed
 from marten.masking import Masker
 from tests.event_fakes import FakeSink
 
@@ -104,9 +104,7 @@ async def test_failed_batch_is_retried_with_backoff_then_delivered(
     assert ips(sink.events) == ["10.0.0.1"]
     messages = [r.getMessage() for r in caplog.records]
     unavailable = [m for m in messages if "unavailable" in m]
-    assert unavailable == [
-        "Event sink fake unavailable (ConnectionError: sink unavailable); retrying with backoff"
-    ]
+    assert unavailable == ["Event sink fake unavailable (sink unavailable); retrying with backoff"]
     assert "Event sink fake available again" in messages
 
 
@@ -225,3 +223,35 @@ async def test_without_sinks_nothing_happens() -> None:
     dispatcher.emit(event(1))
     assert dispatcher._tasks == []
     await dispatcher.aclose()
+
+
+async def test_other_sink_errors_drop_the_batch_and_are_logged_throttled(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sink = FakeSink(crashes=2)
+    dispatcher = EventDispatcher([sink], batch_size=1, **FAST)
+    for number in range(3):
+        dispatcher.emit(event(number))
+    with caplog.at_level(logging.WARNING, logger="marten.events"):
+        dispatcher.start()
+        await sink.delivered.wait()
+        await dispatcher.aclose()
+    assert ips(sink.events) == ["10.0.0.2"]
+    assert sink.attempts == 3
+    messages = [r.getMessage() for r in caplog.records]
+    assert "Event sink fake could not send 1 event(s) (ValueError: bad event); dropped them" in (
+        messages
+    )
+    assert "Event sink fake: 1 more event(s) could not be sent and were dropped" in messages
+    assert not any("unavailable" in m for m in messages)
+
+
+async def test_secret_with_braces_is_masked_in_app_error_templates() -> None:
+    sink = FakeSink()
+    dispatcher = EventDispatcher([sink], Masker(["s3cr{et}KEY"]), **FAST)
+    dispatcher.start()
+    dispatcher.emit(app_error("token s3cr{et}KEY rejected", "Error: s3cr{et}KEY"))
+    await dispatcher.aclose()
+    (masked,) = sink.events
+    assert masked.message_template == "token *** rejected"
+    assert masked.exception == "Error: ***"

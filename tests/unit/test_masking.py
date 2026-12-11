@@ -1,6 +1,6 @@
 """Tests for masking secret values."""
 
-from marten.masking import MASK, Masker, build_masker
+from marten.masking import MASK, Masker, build_masker, escape_braces
 
 
 def test_every_occurrence_is_masked() -> None:
@@ -44,3 +44,9 @@ def test_masker_truthiness() -> None:
     assert not Masker()
     assert not Masker(["abc"])
     assert Masker(["abcd"])
+
+
+def test_secrets_with_braces_are_masked_in_escaped_templates() -> None:
+    masker = Masker(["s3cr{et}KEY"])
+    assert masker.mask("raw s3cr{et}KEY") == f"raw {MASK}"
+    assert masker.mask(f"template {escape_braces('s3cr{et}KEY')}") == f"template {MASK}"

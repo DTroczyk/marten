@@ -6,12 +6,20 @@ from typing import Protocol
 from marten.events.model import Event
 
 
+class SinkUnavailableError(Exception):
+    """The target cannot take events now; the dispatcher keeps the batch and retries it.
+
+    The message is written to the app log, so it must not contain secrets.
+    """
+
+
 class Sink(Protocol):
     """Delivers batches of events to one external system.
 
     The dispatcher calls ``send`` from one task per sink, never concurrently. ``send`` raises
-    when the batch should be retried later (target unavailable); it returns normally when the
-    batch was delivered or was rejected for good and should be dropped.
+    :class:`SinkUnavailableError` when the batch should be retried later (target unavailable)
+    and returns normally when it was delivered or rejected for good. Any other exception
+    drops the batch, because retrying the same events would fail the same way.
     """
 
     name: str

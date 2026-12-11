@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 from itertools import islice
 
 from marten.events.model import Event
-from marten.events.sinks.base import Sink
+from marten.events.sinks.base import Sink, SinkUnavailableError
+from marten.events.throttle import ThrottledCounter
 from marten.masking import Masker
 
 logger = logging.getLogger(__name__)
@@ -42,9 +43,10 @@ class _Channel:
 
     sink: Sink
     buffer: deque[Event]
+    overflow_reports: ThrottledCounter
+    rejection_reports: ThrottledCounter
     pending: list[Event] = field(default_factory=list)
-    dropped: int = 0
-    last_drop_report: float = 0.0
+    overflowed: int = 0
     failing: bool = False
 
 
@@ -67,12 +69,19 @@ class EventDispatcher:
         drop_report_interval: float = DROP_REPORT_INTERVAL,
         close_timeout: float = CLOSE_TIMEOUT,
     ) -> None:
-        self._channels = [_Channel(sink, deque(maxlen=buffer_size)) for sink in sinks]
+        self._channels = [
+            _Channel(
+                sink,
+                deque(maxlen=buffer_size),
+                ThrottledCounter(drop_report_interval),
+                ThrottledCounter(drop_report_interval),
+            )
+            for sink in sinks
+        ]
         self._masker = masker if masker is not None else Masker()
         self._batch_size = batch_size
         self._interval = interval
         self._max_backoff = max_backoff
-        self._drop_report_interval = drop_report_interval
         self._close_timeout = close_timeout
         self._stopping = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
@@ -90,7 +99,7 @@ class EventDispatcher:
         event = event.masked(self._masker)
         for channel in self._channels:
             if len(channel.buffer) == channel.buffer.maxlen:
-                channel.dropped += 1
+                channel.overflowed += 1
             channel.buffer.append(event)
 
     def start(self) -> None:
@@ -118,7 +127,7 @@ class EventDispatcher:
                 logger.warning(
                     "Event sink %s: %d event(s) not delivered at shutdown", channel.sink.name, lost
                 )
-            self._report_drops(channel, force=True)
+            self._report_drops(channel, final=True)
             try:
                 await channel.sink.aclose()
             except Exception:  # a broken sink must not stop the shutdown
@@ -144,7 +153,7 @@ class EventDispatcher:
         return self._stopping.is_set()
 
     async def _deliver(self, channel: _Channel) -> bool:
-        """Send batches until the buffer is empty; return ``False`` if the sink failed."""
+        """Send batches until the buffer is empty; return ``False`` if the sink is unavailable."""
         while True:
             if not channel.pending:
                 channel.pending = list(islice(channel.buffer, self._batch_size))
@@ -154,32 +163,53 @@ class EventDispatcher:
                 return True
             try:
                 await channel.sink.send(channel.pending)
-            except Exception as exc:  # sink errors never propagate
+            except SinkUnavailableError as exc:
                 if not channel.failing:
                     channel.failing = True
                     logger.warning(
-                        "Event sink %s unavailable (%s: %s); retrying with backoff",
+                        "Event sink %s unavailable (%s); retrying with backoff",
                         channel.sink.name,
-                        type(exc).__name__,
                         exc,
                     )
                 return False
-            if channel.failing:
-                channel.failing = False
-                logger.info("Event sink %s available again", channel.sink.name)
+            except Exception as exc:  # sink errors never propagate
+                # Retrying the same events would fail the same way, so they are dropped.
+                self._report_rejection(channel, exc)
+            else:
+                if channel.failing:
+                    channel.failing = False
+                    logger.info("Event sink %s available again", channel.sink.name)
             channel.pending = []
 
-    def _report_drops(self, channel: _Channel, *, force: bool = False) -> None:
-        """Log the dropped-event counter at most once per report interval."""
-        if not channel.dropped:
-            return
-        now = asyncio.get_running_loop().time()
-        if not force and now - channel.last_drop_report < self._drop_report_interval:
-            return
-        logger.warning(
-            "Event sink %s: dropped %d event(s) because its buffer was full",
-            channel.sink.name,
-            channel.dropped,
-        )
-        channel.dropped = 0
-        channel.last_drop_report = now
+    def _report_rejection(self, channel: _Channel, exc: Exception) -> None:
+        """Count a batch the sink failed to send for good; log the count when it is due."""
+        count = channel.rejection_reports.add(len(channel.pending))
+        if count:
+            logger.warning(
+                "Event sink %s could not send %d event(s) (%s: %s); dropped them",
+                channel.sink.name,
+                count,
+                type(exc).__name__,
+                exc,
+            )
+
+    def _report_drops(self, channel: _Channel, *, final: bool = False) -> None:
+        """Log dropped and rejected events, at most once per report interval unless ``final``."""
+        overflow = channel.overflow_reports
+        count = channel.overflowed and overflow.add(channel.overflowed)
+        channel.overflowed = 0
+        if final:
+            count += overflow.take()
+        if count:
+            logger.warning(
+                "Event sink %s: dropped %d event(s) because its buffer was full",
+                channel.sink.name,
+                count,
+            )
+        rejected = channel.rejection_reports.take() if final else 0
+        if rejected:
+            logger.warning(
+                "Event sink %s: %d more event(s) could not be sent and were dropped",
+                channel.sink.name,
+                rejected,
+            )
