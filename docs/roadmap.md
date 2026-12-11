@@ -56,12 +56,14 @@ GitHub Actions workflow running on pull requests and pushes to `main`.
 
 ### M0-04 build: add multi-stage Dockerfile and compose files
 Labels: type: chore, area: infra, priority: p1
-Estimate: 2h
+Estimate: 3h
 
 Production image and two compose files: `compose.yaml` (production example) and `compose.dev.yaml` (reload, source mounted, local Seq container as an example event sink).
 
 **Acceptance criteria**
-- [ ] Final image runs as a non-root user and contains `uv`.
+- [ ] The app process never runs as root; the image contains `uv`.
+- [ ] Entrypoint aligns the app user with `PUID`/`PGID` (default 1000), fixes ownership of `/data`, then drops privileges (`setpriv`); with an explicit non-root `user:` it skips this step. Both paths tested.
+- [ ] A `test` stage runs `tools/check.sh`, so CI and the maintainer's server test from the same image.
 - [ ] `HEALTHCHECK` calls `/health`.
 - [ ] Volumes for `/scripts`, `/config`, `/data` are declared and documented.
 - [ ] `make dev` starts the app and Seq with `EVENT_SINKS=seq`; Seq UI reachable on localhost.
@@ -69,13 +71,16 @@ Production image and two compose files: `compose.yaml` (production example) and 
 
 ### M0-05 feat(core): app skeleton with settings and health endpoint
 Labels: type: feature, area: infra, priority: p1
-Estimate: 2h
+Estimate: 3h
 
 FastAPI app factory, `config.Settings` with the variables from spec §6, standard logging setup, `/health` endpoint.
 
 **Acceptance criteria**
 - [ ] `GET /health` returns `200 {"status": "ok", "version": "<version>"}`.
-- [ ] Missing required settings produce a clear startup error naming the variable.
+- [ ] Missing required settings produce a clear startup error naming the variable; requirements depend on `AUTH_MODE` and `EVENT_SINKS`.
+- [ ] Secret settings accept `<NAME>_FILE`; setting both forms is an error; secrets never appear in `repr` or logs.
+- [ ] `BASE_PATH` is applied as the app's root path; `/health` works under it.
+- [ ] `TRUSTED_PROXIES` parsed as IPs/CIDRs.
 - [ ] Settings are covered by unit tests.
 
 ### M0-06 docs: add README skeleton and community files
@@ -159,6 +164,7 @@ Pydantic model of the manifest per spec §4, discovery of script folders, JSON S
 - [ ] Manifests are reloaded when files change (polling is fine).
 - [ ] JSON Schema is exported to `docs/script-manifest.schema.json` by a make target.
 - [ ] Unit tests cover valid examples from the spec and every validation rule.
+- [ ] `run.target` accepts `local` or a configured host name (`host` in v0.1); unknown targets and unknown fields are validation errors.
 
 ### M1-03 feat(auth): single-user login with sessions and CSRF
 Labels: type: feature, area: auth, priority: p1, type: security
@@ -167,9 +173,10 @@ Estimate: 5h
 **Acceptance criteria**
 - [ ] Login page; password verified against `APP_PASSWORD_HASH` (argon2).
 - [ ] CLI command `python -m marten hash-password` prints a hash.
-- [ ] Session cookie: signed, `HttpOnly`, `SameSite=Strict`, `Secure` configurable, expires after `SESSION_MAX_AGE`.
+- [ ] Session cookie: signed, `HttpOnly`, `SameSite=Strict`, `Secure` configurable, `Path` = `BASE_PATH`, expires after `SESSION_MAX_AGE`.
 - [ ] CSRF token validated on every POST/PUT/DELETE; htmx requests send it via header.
-- [ ] 5 failed attempts per 15 minutes per IP → 429; `LoginFailed` event logged.
+- [ ] 5 failed attempts per 15 minutes per client IP → 429; `LoginFailed` event logged. Client IP honours `X-Forwarded-For` only from `TRUSTED_PROXIES` (tested both ways).
+- [ ] Authentication is a dependency with one implementation per `AUTH_MODE`, so proxy mode (M2-09) plugs in without touching routes.
 - [ ] All routes except `/login`, `/health` and static assets redirect to login when unauthenticated (tested).
 - [ ] Login page and its error messages available in English and Polish (after M1-16).
 
@@ -200,6 +207,7 @@ Estimate: 5h
 - [ ] Script detail: description, schedule, recent runs.
 - [ ] Pages render without JavaScript errors; htmx used for partial updates.
 - [ ] All UI text available in English and Polish; dates and times formatted for the active language.
+- [ ] Every link, form action, redirect, htmx and static URL works with `BASE_PATH` set (tested with `/marten`).
 
 ### M1-05 feat(web): generate run form from manifest params
 Labels: type: feature, area: web, priority: p1
@@ -216,7 +224,7 @@ Labels: type: feature, area: runner, priority: p1
 Estimate: 5h
 
 **Acceptance criteria**
-- [ ] `.py` commands run via `uv run`, `.sh` via `bash`; working directory is the script folder; no `shell=True`.
+- [ ] `.py` commands run via `uv run`, `.sh` via `bash`, chosen in one function (extension → argv) so `run.interpreter` can be added later; working directory is the script folder; no `shell=True`.
 - [ ] Environment per spec §4 (`PARAM_*`, `RUN_*`, listed secrets only); the app's own environment is not leaked except a safe allowlist (`PATH`, `HOME`, `TZ`, `LANG`, uv cache).
 - [ ] stdout and stderr are streamed line by line to subscribers.
 - [ ] Timeout kills the whole process group (SIGTERM, then SIGKILL after 10 s) and marks the run `timed_out`.
@@ -229,6 +237,7 @@ Estimate: 5h
 
 **Acceptance criteria**
 - [ ] Connects with asyncssh using `SSH_*` settings; key from `SSH_KEY_PATH`.
+- [ ] The `SSH_*` settings define a host named `host`; the executor looks hosts up by name, so more named hosts can be added later (M4-03).
 - [ ] Host key verified against `SSH_KNOWN_HOSTS_PATH`; unknown or changed key fails the run with a clear message.
 - [ ] Parameters and `RUN_*` values prepended as `KEY=<shlex.quote(value)>`; a test proves quoting with spaces, quotes, `$()` and newlines.
 - [ ] Output streamed line by line; exit code captured.
@@ -375,17 +384,37 @@ Estimate: 3h
 
 **Acceptance criteria**
 - [ ] `secrets.env` parsed at startup and on change.
+- [ ] Secrets reach the runner through a small provider interface; `secrets.env` is its first implementation (other providers: M4-07).
 - [ ] Only secrets listed in the manifest are injected.
 - [ ] Masking applied to log files, SSE, events and the run detail page (tests for each).
 - [ ] Missing secret → run fails before start with a clear message.
 
-### M2-07 feat(notify): ntfy notifications on failure
-Labels: type: feature, area: runner, priority: p3
-Estimate: 2h
+### M2-07 feat(notify): notifications via Apprise on failure
+Labels: type: feature, area: runner, priority: p2
+Estimate: 3h
+
+Implements spec §11 "Notifications". New dependency: `apprise`.
 
 **Acceptance criteria**
-- [ ] With `NTFY_URL` set, failed and timed-out runs send a notification with script name, status and a link to the run.
+- [ ] With `NOTIFY_URLS` set, failed and timed-out runs send a notification to every URL with script name, status and duration, plus a link to the run when `PUBLIC_URL` is set.
 - [ ] Per-script opt-out in the manifest (`notify: false`).
+- [ ] Delivery is non-blocking (Apprise async API or `asyncio.to_thread`); failures go to the app log and never fail a run.
+- [ ] `NOTIFY_URLS` is a secret: supports `NOTIFY_URLS_FILE`, never logged or shown.
+- [ ] Tested with a fake notifier; checked manually against a Discord webhook; `docs/notifications.md` shows Discord as the example.
+
+### M2-09 feat(auth): reverse proxy authentication
+Labels: type: feature, area: auth, type: security, priority: p2
+Estimate: 4h
+
+Implements `AUTH_MODE=proxy` from spec §7 for setups behind Authelia, Authentik, oauth2-proxy and similar.
+
+**Acceptance criteria**
+- [ ] With `AUTH_MODE=proxy`, a request is authenticated when its direct peer is in `TRUSTED_PROXIES` and `AUTH_PROXY_HEADER` (default `Remote-User`) is non-empty; any other request gets 403.
+- [ ] Startup fails when `TRUSTED_PROXIES` is empty in proxy mode; `APP_PASSWORD_HASH` is not required.
+- [ ] The login page is disabled; Logout points to `AUTH_PROXY_LOGOUT_URL` or is hidden.
+- [ ] CSRF protection unchanged.
+- [ ] Tests: trusted peer with and without header, untrusted peer with a spoofed header.
+- [ ] `docs/reverse-proxy.md`: subpath (`BASE_PATH`), forwarded headers and proxy auth examples for Authelia and Authentik.
 
 ### M2-08 chore(release): v0.2.0
 Labels: type: chore, area: infra, priority: p2
@@ -406,6 +435,7 @@ Estimate: 6h
 - [ ] Scenarios: login/logout, run with parameters, live log, run history, editor save.
 - [ ] Desktop and mobile viewport.
 - [ ] Language switch scenario; key pages checked in English and Polish.
+- [ ] Main scenarios also pass with `BASE_PATH=/marten` behind a reverse proxy.
 - [ ] Run in CI against the built image.
 
 ### M3-02 security: hardening review before 1.0
@@ -414,7 +444,7 @@ Estimate: 6h
 
 **Acceptance criteria**
 - [ ] Security headers (CSP without `unsafe-inline` scripts, `X-Frame-Options`, `Referrer-Policy`).
-- [ ] Review of auth, CSRF, path handling, SSH quoting, secret masking, webhook tokens by a fresh review session and a second person.
+- [ ] Review of auth (both modes), forwarded-header trust, CSRF, path handling, SSH quoting, secret masking, webhook tokens and the image entrypoint by a fresh review session and a second person.
 - [ ] `docs/security-model.md` written; findings fixed or documented.
 
 ### M3-03 ci: publish multi-arch image with signature and SBOM
@@ -439,7 +469,7 @@ Labels: type: docs, priority: p1
 Estimate: 8h
 
 **Acceptance criteria**
-- [ ] MkDocs Material site on GitHub Pages: install, configuration, host SSH setup, manifest reference, event sinks, translating, upgrade, FAQ.
+- [ ] MkDocs Material site on GitHub Pages: install, configuration, reverse proxy, host SSH setup, manifest reference, event sinks, notifications, translating, upgrade, FAQ.
 - [ ] Screenshots and a short GIF from a phone.
 - [ ] Honest comparison page with Dagu, Semaphore UI and script-server.
 
@@ -465,7 +495,7 @@ Labels: type: chore, area: infra, priority: p3
 Estimate: 2h
 
 **Acceptance criteria**
-- [ ] Unraid Community Apps template in the repo.
+- [ ] Unraid Community Apps template in the repo, with `PUID`/`PGID`.
 - [ ] Quick start: a single compose file and three commands.
 
 ### M3-09 chore(release): v1.0.0 and announcement
@@ -475,3 +505,76 @@ Estimate: 3h
 **Acceptance criteria**
 - [ ] Repository public, `FUNDING.yml` added, release `v1.0.0` published.
 - [ ] Announcement posts prepared (r/selfhosted, selfh.st submission).
+
+## M4 – Backlog (after v1.0)
+
+Planned integration points from spec §11. Not scheduled; picked up when there is demand. The constraints in spec §11 keep each of them a small, additive change.
+
+### M4-01 feat(events): OTLP event sink
+Labels: type: feature, area: events, priority: p3
+Estimate: 4h
+
+**Acceptance criteria**
+- [ ] `otlp` sink sends events as OpenTelemetry logs over OTLP/HTTP to a configured endpoint (`OTLP_*` settings).
+- [ ] Event properties mapped to log attributes; tested against an OpenTelemetry Collector container.
+- [ ] `docs/event-sinks.md` shows Loki and Elastic through a collector.
+
+### M4-02 feat(events): JSON lines stdout event sink
+Labels: type: feature, area: events, priority: p3
+Estimate: 2h
+
+**Acceptance criteria**
+- [ ] `json-stdout` sink writes one JSON object per event to stdout, for Docker log drivers and log shippers.
+- [ ] Format documented and stable.
+
+### M4-03 feat(ssh): multiple named SSH hosts
+Labels: type: feature, area: ssh, area: runner, priority: p3
+Estimate: 4h
+
+**Acceptance criteria**
+- [ ] Hosts defined in `/config/hosts.yaml` (name, address, port, user, key, known_hosts); `SSH_*` still defines `host`.
+- [ ] `run.target` accepts every configured name; the script list shows the target.
+- [ ] Host keys pinned per host.
+
+### M4-04 feat(runner): custom interpreters via run.interpreter
+Labels: type: feature, area: runner, area: manifest, priority: p3
+Estimate: 3h
+
+**Acceptance criteria**
+- [ ] Optional `run.interpreter` (argv list, e.g. `["node"]`) overrides the extension-based choice for local scripts.
+- [ ] Missing interpreter fails the run before start with a clear message.
+- [ ] Docs: extending the image with extra runtimes (`FROM` + package install).
+
+### M4-05 feat(api): Prometheus metrics endpoint
+Labels: type: feature, area: web, priority: p3
+Estimate: 3h
+
+**Acceptance criteria**
+- [ ] `/metrics` in Prometheus text format: runs by script and status, durations, last run timestamp, dropped events per sink.
+- [ ] Protected by a bearer token (`METRICS_TOKEN`, supports `_FILE`); disabled when unset.
+- [ ] Dependency choice (client library or hand-written exposition) agreed with the maintainer.
+
+### M4-06 feat(api): MQTT and Home Assistant integration
+Labels: type: feature, area: web, priority: p3
+Estimate: 6h
+
+**Acceptance criteria**
+- [ ] Publishes run state changes to MQTT; Home Assistant discovery for per-script sensors and run buttons.
+- [ ] Triggering a run via MQTT validates parameters like the form.
+- [ ] Disabled unless `MQTT_*` settings are present.
+
+### M4-07 feat(secrets): additional secret providers
+Labels: type: feature, area: runner, type: security, priority: p3
+Estimate: 4h per provider
+
+**Acceptance criteria**
+- [ ] Providers behind the interface from M2-06: Docker secrets directory first, then Vault, Infisical or Bitwarden on demand.
+- [ ] Secrets fetched per run, masked like `secrets.env` values, never cached on disk.
+
+### M4-08 feat(db): PostgreSQL support
+Labels: type: feature, area: infra, priority: p3
+Estimate: 4h
+
+**Acceptance criteria**
+- [ ] `DATABASE_URL` selects PostgreSQL; SQLite stays the default.
+- [ ] Migrations and integration tests run against both databases in CI.
