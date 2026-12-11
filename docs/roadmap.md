@@ -58,13 +58,13 @@ GitHub Actions workflow running on pull requests and pushes to `main`.
 Labels: type: chore, area: infra, priority: p1
 Estimate: 2h
 
-Production image and two compose files: `compose.yaml` (production example) and `compose.dev.yaml` (reload, source mounted, local Seq container).
+Production image and two compose files: `compose.yaml` (production example) and `compose.dev.yaml` (reload, source mounted, local Seq container as an example event sink).
 
 **Acceptance criteria**
 - [ ] Final image runs as a non-root user and contains `uv`.
 - [ ] `HEALTHCHECK` calls `/health`.
 - [ ] Volumes for `/scripts`, `/config`, `/data` are declared and documented.
-- [ ] `make dev` starts the app and Seq; Seq UI reachable on localhost.
+- [ ] `make dev` starts the app and Seq with `EVENT_SINKS=seq`; Seq UI reachable on localhost.
 - [ ] CI builds the image on every PR (no push yet).
 
 ### M0-05 feat(core): app skeleton with settings and health endpoint
@@ -255,18 +255,20 @@ Estimate: 5h
 - [ ] After each run, runs beyond `keep_runs` are deleted (row, log, outputs).
 - [ ] Secret values are masked before writing (unit-tested).
 
-### M1-10 feat(seq): CLEF client with batching and run events
-Labels: type: feature, area: seq, priority: p1
-Estimate: 5h
+### M1-10 feat(events): event dispatcher with pluggable sinks and Seq sink
+Labels: type: feature, area: events, priority: p1
+Estimate: 6h
 
-Implements spec §5.
+Implements spec §5 and ADR 0007.
 
 **Acceptance criteria**
-- [ ] All event types from spec §5 with the listed levels, templates and common properties.
-- [ ] Batches sent every 1–2 s via `POST /api/events/raw?clef` with `X-Seq-ApiKey`.
-- [ ] Bounded in-memory buffer while Seq is down; dropped-event counter logged; runs never fail because of Seq.
-- [ ] Seq disabled cleanly when `SEQ_URL` is unset.
-- [ ] Tests with a fake HTTP server: payload format, batching, retry, Seq unavailable.
+- [ ] All event types from spec §5 with the listed levels, templates and common properties, as sink-independent objects.
+- [ ] Sink interface and registry; `EVENT_SINKS` selects sinks; unknown names or missing sink settings stop startup with a clear error.
+- [ ] Dispatcher: masking before events are built, batches every 1–2 s, per-sink bounded buffer with dropped-event counter, retries; a failing sink never fails a run or delays other sinks.
+- [ ] With `EVENT_SINKS` empty, no events leave the app and nothing else changes.
+- [ ] `seq` sink: CLEF via `POST {SEQ_URL}/api/events/raw?clef`, `X-Seq-ApiKey` when set.
+- [ ] Tests: dispatcher with a fake sink (batching, buffering, drops, failure isolation); Seq sink against a fake HTTP server (payload format, retry, Seq unavailable).
+- [ ] `docs/event-sinks.md`: available sinks and how to add a new one.
 
 ### M1-11 feat(scheduler): cron and one-time runs
 Labels: type: feature, area: scheduler, priority: p1
@@ -294,8 +296,8 @@ Labels: type: chore, area: runner, area: scheduler, priority: p2
 Estimate: 5h
 
 **Acceptance criteria**
-- [ ] End-to-end path without a browser: trigger → run → log file → Seq fake → retention.
-- [ ] Coverage ≥ 80% for `runner`, `scheduler`, `auth`, `manifest`, `seq`.
+- [ ] End-to-end path without a browser: trigger → run → log file → fake event sink → retention.
+- [ ] Coverage ≥ 80% for `runner`, `scheduler`, `auth`, `manifest`, `events`.
 - [ ] Tests run in CI including the SSH server container.
 
 ### M1-14 docs: installation and script manifest guide
@@ -374,7 +376,7 @@ Estimate: 3h
 **Acceptance criteria**
 - [ ] `secrets.env` parsed at startup and on change.
 - [ ] Only secrets listed in the manifest are injected.
-- [ ] Masking applied to log files, SSE, Seq events and the run detail page (tests for each).
+- [ ] Masking applied to log files, SSE, events and the run detail page (tests for each).
 - [ ] Missing secret → run fails before start with a clear message.
 
 ### M2-07 feat(notify): ntfy notifications on failure
@@ -437,7 +439,7 @@ Labels: type: docs, priority: p1
 Estimate: 8h
 
 **Acceptance criteria**
-- [ ] MkDocs Material site on GitHub Pages: install, configuration, host SSH setup, manifest reference, Seq, translating, upgrade, FAQ.
+- [ ] MkDocs Material site on GitHub Pages: install, configuration, host SSH setup, manifest reference, event sinks, translating, upgrade, FAQ.
 - [ ] Screenshots and a short GIF from a phone.
 - [ ] Honest comparison page with Dagu, Semaphore UI and script-server.
 
