@@ -330,7 +330,7 @@ Estimate: 1h
 Labels: type: chore, area: infra, priority: p1
 Estimate: 2h
 
-Image distribution per ADR 0009. Comes early in M1 so the first pre-release (`v0.1.0-beta.1`) can be deployed on the maintainer's server as soon as it is tagged.
+Image distribution per ADR 0009. Must be merged before M1-15, so that tagging `v0.1.0` publishes the first image for the maintainer's server.
 
 **Acceptance criteria**
 - [ ] Version tags publish to `ghcr.io/dtroczyk/marten` after the test stage and the smoke tests pass; pushes to `main` publish nothing.

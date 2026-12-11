@@ -29,6 +29,6 @@ Private GHCR images were considered for pre-releases and rejected: the source is
 
 ## Consequences
 
-- The first image is `v0.1.0-beta.1`, tagged when the panel can run scripts end to end. Until then, development builds are tested locally with `make dev` or `make image`.
+- The first image is `v0.1.0`, the first version the maintainer deploys on their server. Pre-releases with the `beta` tag start with the 0.2.0 cycle. Until `v0.1.0`, development builds are tested locally with `make dev` or `make image`.
 - `beta` can lag behind `latest` after a stable release; users who want stability use `latest` or a version tag.
 - From 1.0, the release workflow needs Docker Hub credentials as repository secrets: an access token, not the password.
