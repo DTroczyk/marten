@@ -31,3 +31,26 @@ test-docker: ## Same as test, inside a uv container
 
 fmt-docker: ## Same as fmt, inside a uv container
 	$(DOCKER_RUN) sh -c "uv run ruff format . && uv run ruff check --fix ."
+
+# Base image versions are defined once, in the Dockerfile.
+PYTHON_VERSION := $(shell sed -n 's/^ARG PYTHON_VERSION=//p' Dockerfile)
+UV_VERSION := $(shell sed -n 's/^ARG UV_VERSION=//p' Dockerfile)
+
+.PHONY: pull-base dev image test-image
+
+# Pull base images through the Docker daemon first. Behind TLS-inspecting proxies BuildKit's
+# own registry access can fail while the daemon's works; elsewhere this is just a cache warm-up.
+pull-base:
+	docker pull -q python:$(PYTHON_VERSION)-slim-bookworm
+	docker pull -q ghcr.io/astral-sh/uv:$(UV_VERSION)
+
+dev: pull-base ## App with reload and a local Seq (compose.dev.yaml)
+	docker compose -f compose.dev.yaml up --build
+
+image: pull-base ## Build the production image as marten:local
+	docker build --target runtime -t marten:local .
+
+test-image: pull-base ## Run all checks in the image's test stage, then smoke-test the runtime image
+	docker build --target test .
+	docker build --target runtime -t marten:local .
+	sh tests/image/test_image.sh marten:local

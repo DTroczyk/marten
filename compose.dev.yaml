@@ -1,0 +1,39 @@
+# Development: app with auto-reload and a local Seq as an example event sink.
+# `make dev`, then open http://localhost:8000 (login password: marten) and Seq at http://localhost:5380.
+services:
+  marten:
+    build:
+      context: .
+      target: dev
+    ports:
+      - "8000:8000"
+    environment:
+      TZ: Europe/Warsaw
+      # Development-only credentials (password: marten). Never use them anywhere else.
+      APP_PASSWORD_HASH: "$$argon2id$$v=19$$m=65536,t=3,p=4$$1uDK5Qc3n8YPVbg/b7Q8Qg$$Va/Bp88Nag5QQRpXOKMZuLcw1iY/Bozxi3E/H3PnfWk" # gitleaks:allow
+      APP_SECRET_KEY: development-only-secret-key-not-for-production # gitleaks:allow
+      EVENT_SINKS: seq
+      SEQ_URL: http://seq:5341
+    volumes:
+      - ./src:/app/src
+      - dev-scripts:/scripts
+      - dev-config:/config
+      - dev-data:/data
+    depends_on:
+      - seq
+
+  seq:
+    image: datalust/seq:2026.2
+    environment:
+      ACCEPT_EULA: "Y"
+      SEQ_FIRSTRUN_NOAUTHENTICATION: "true"
+    ports:
+      - "5380:80"
+    volumes:
+      - dev-seq:/data
+
+volumes:
+  dev-scripts:
+  dev-config:
+  dev-data:
+  dev-seq:
