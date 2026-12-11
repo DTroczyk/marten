@@ -1,5 +1,5 @@
 # Production example. Copy it next to your data, adjust the values and run `docker compose up -d`.
-# Images are published from v0.1.0; until then replace `image:` with `build: .`.
+# `latest` is the newest stable release (from v0.1.0); `beta` is the newest pre-release (see README).
 services:
   marten:
     image: ghcr.io/dtroczyk/marten:latest

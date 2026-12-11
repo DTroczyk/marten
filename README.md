@@ -17,6 +17,22 @@
 
 **Pre-release.** Marten is under active development towards v0.1.0 and not ready for use yet. Follow the [roadmap](docs/roadmap.md) and the [milestones](https://github.com/DTroczyk/marten/milestones).
 
+## Images
+
+Images are published to the GitHub Container Registry for every version tag ([ADR 0009](docs/adr/0009-image-distribution.md)). The first one will be `v0.1.0`; pre-releases (`beta`) start with 0.2.0.
+
+| Tag | Contents |
+| --- | --- |
+| `ghcr.io/dtroczyk/marten:beta` | newest pre-release; for testing, may break |
+| `ghcr.io/dtroczyk/marten:latest` | newest stable release |
+| `ghcr.io/dtroczyk/marten:<version>`, `:<major>.<minor>` | a specific version |
+
+```sh
+docker pull ghcr.io/dtroczyk/marten:latest
+```
+
+From v1.0.0, stable releases are also published to Docker Hub.
+
 ## Security
 
 Marten executes arbitrary code by design. **Run it only on a trusted network (LAN or VPN) and never expose it directly to the internet.** It protects access with a login (or your reverse proxy's authentication), not by inspecting scripts. See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
