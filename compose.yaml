@@ -1,5 +1,5 @@
 # Production example. Copy it next to your data, adjust the values and run `docker compose up -d`.
-# `latest` is the newest release (from v0.1.0); `edge` is the latest build of main (see README).
+# `latest` is the newest stable release (from v0.1.0); `beta` is the newest pre-release (see README).
 services:
   marten:
     image: ghcr.io/dtroczyk/marten:latest

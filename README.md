@@ -19,17 +19,16 @@
 
 ## Images
 
-Images are published to the GitHub Container Registry ([ADR 0009](docs/adr/0009-image-distribution.md)):
+Images are published to the GitHub Container Registry for every version tag ([ADR 0009](docs/adr/0009-image-distribution.md)). The first one will be `v0.1.0-beta.1`.
 
 | Tag | Contents |
 | --- | --- |
-| `ghcr.io/dtroczyk/marten:edge` | latest build of `main`; for testing, may break |
-| `ghcr.io/dtroczyk/marten:sha-<commit>` | a specific build of `main` |
-| `ghcr.io/dtroczyk/marten:<version>`, `:<major>.<minor>` | releases |
+| `ghcr.io/dtroczyk/marten:beta` | newest pre-release; for testing, may break |
 | `ghcr.io/dtroczyk/marten:latest` | newest stable release |
+| `ghcr.io/dtroczyk/marten:<version>`, `:<major>.<minor>` | a specific version |
 
 ```sh
-docker pull ghcr.io/dtroczyk/marten:edge
+docker pull ghcr.io/dtroczyk/marten:beta
 ```
 
 From v1.0.0, stable releases are also published to Docker Hub.
