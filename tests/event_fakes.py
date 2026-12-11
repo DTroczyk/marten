@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Sequence
 
+from marten.events.dispatcher import EventDispatcher
 from marten.events.model import Event
 from marten.events.sinks.base import SinkUnavailableError
 
@@ -44,3 +45,14 @@ class FakeSink:
 
     async def aclose(self) -> None:
         self.closed = True
+
+
+class RecordingDispatcher(EventDispatcher):
+    """A dispatcher without sinks that keeps every emitted event in ``events``."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.events: list[Event] = []
+
+    def emit(self, event: Event) -> None:
+        self.events.append(event)

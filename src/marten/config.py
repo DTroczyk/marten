@@ -45,6 +45,12 @@ MIN_HASH_BYTES = 4
 SSH_HOST_NAME = "host"
 """Name of the host defined by the ``SSH_*`` settings, used as ``run.target`` in manifests."""
 
+INHERITED_SCRIPT_VARIABLES = ("PATH", "HOME", "LANG", "LC_ALL")
+"""Variables of the app's own environment that local scripts inherit (spec §4).
+
+Nothing else leaks to scripts; ``TZ`` comes from the validated setting instead.
+"""
+
 _BASE_PATH_RE = re.compile(r"^(/[A-Za-z0-9._~-]+)+$")
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
 _LANGUAGE_RE = re.compile(r"^[a-z]{2,3}(_[A-Z]{2})?$")
@@ -308,6 +314,11 @@ def _describe(error: ErrorDetails) -> list[str]:
         return [f"{variable}: required setting is missing"]
     message = str(error.get("msg", "")).removeprefix("Value error, ")
     return [f"{variable}: {message}"]
+
+
+def inherited_script_environment() -> dict[str, str]:
+    """The allowlisted variables of the app's environment, passed on to local scripts."""
+    return {name: os.environ[name] for name in INHERITED_SCRIPT_VARIABLES if name in os.environ}
 
 
 def load_settings() -> Settings:
