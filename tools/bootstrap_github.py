@@ -32,7 +32,7 @@ LABELS: dict[str, tuple[str, str]] = {
     "area: scheduler": ("c5def5", "Cron and one-time runs"),
     "area: web": ("c5def5", "Web UI and HTTP API"),
     "area: auth": ("c5def5", "Login, sessions, CSRF"),
-    "area: seq": ("c5def5", "Seq integration"),
+    "area: events": ("c5def5", "Run and app events, event sinks"),
     "area: manifest": ("c5def5", "script.yaml, scripts folder, Git store"),
     "area: ssh": ("c5def5", "SSH connection to the host"),
     "area: infra": ("c5def5", "Repository, CI, Docker, releases"),

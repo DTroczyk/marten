@@ -1,10 +1,10 @@
 # Specification
 
-Status: draft for v0.1–v1.0. Changes to this document go through a PR; changes to the public contracts (the `script.yaml` format, Seq event names, environment variables passed to scripts) also need an ADR.
+Status: draft for v0.1–v1.0. Changes to this document go through a PR; changes to the public contracts (the `script.yaml` format, event names and properties, environment variables passed to scripts) also need an ADR.
 
 ## 1. Goal
 
-A lightweight, self-hosted web panel for running Python and shell scripts, with scheduling, per-run logs and reporting to Seq. Built primarily for its maintainer's homelab, ready for public release.
+A lightweight, self-hosted web panel for running Python and shell scripts, with scheduling, per-run logs and optional reporting to a central logging system (Seq first). Built primarily for its maintainer's homelab, ready for public release.
 
 ### Must have
 
@@ -13,8 +13,8 @@ A lightweight, self-hosted web panel for running Python and shell scripts, with 
 - Manual runs (with parameters), cron schedules and one-time runs at a given date and time.
 - A script is a folder with any number of files (e.g. prompt files for an LLM).
 - Scripts run locally inside the container or on the Docker host over SSH.
-- The last N runs per script are kept locally (default 3); all output goes to Seq.
-- Start, end, duration and failure of every run are reported to Seq.
+- The last N runs per script are kept locally (default 3); all output can be sent to a central logging system through pluggable event sinks (§5).
+- Start, end, duration and failure of every run are reported as events.
 - Delivered as a Docker image with a docker compose example; single account with login; intended for LAN/VPN access only.
 
 ### Non-goals
@@ -30,7 +30,7 @@ One container with four parts:
 - **Executor**: starts the process locally (`uv run` / `bash`) or on the host over SSH; streams output; enforces timeouts and concurrency.
 - **Storage**: SQLite for state; files for logs and run outputs.
 
-External services: the Docker host (SSH), Seq (HTTP), and anything scripts themselves call (e.g. Ollama).
+External services: the Docker host (SSH), configured event sinks such as Seq (HTTP), and anything scripts themselves call (e.g. Ollama).
 
 ### Source of truth
 
@@ -60,12 +60,12 @@ External services: the Docker host (SSH), Seq (HTTP), and anything scripts thems
 
 1. **Trigger**: manual (UI), cron, one-time, or webhook (M2).
 2. A run row is created. The concurrency policy is checked: if the script is already running, the new run is skipped (`skip`) or waits (`queue`).
-3. Seq event `RunStarted`.
+3. Event `RunStarted`.
 4. Process start:
    - local `.py` → `uv run <command>`; local `.sh` → `bash <command>`; working directory = the script folder;
    - host → the `run.command` over SSH as the configured user.
-5. stdout and stderr are streamed line by line to the log file, to connected browsers (SSE) and to Seq.
-6. End: exit code and duration recorded; `RunFinished`, `RunFailed` or `RunTimedOut` sent to Seq. On timeout the whole process group (or the remote command) is terminated: SIGTERM, then SIGKILL after 10 s.
+5. stdout and stderr are streamed line by line to the log file, to connected browsers (SSE) and as `RunOutput` events.
+6. End: exit code and duration recorded; event `RunFinished`, `RunFailed` or `RunTimedOut`. On timeout the whole process group (or the remote command) is terminated: SIGTERM, then SIGKILL after 10 s.
 7. Retention: runs beyond `keep_runs` for that script are deleted (database row, log file and outputs).
 
 If the app restarts, runs that were in progress are marked `interrupted`. Missed cron runs are **not** caught up.
@@ -144,11 +144,15 @@ For host runs, parameters and `RUN_*` values are prepended to the command as `KE
 
 Python dependencies are declared with PEP 723 inline metadata in the script; `uv` caches them in `/data/uv-cache`.
 
-## 5. Logs and Seq
+## 5. Logs and event sinks
 
-Local logs: one file per run, at most `keep_runs` runs per script, each log truncated to the last 5 MB.
+Local logs: one file per run, at most `keep_runs` runs per script, each log truncated to the last 5 MB. They are always kept, whether or not any event sink is configured.
 
-Seq ingestion: CLEF over HTTP, `POST {SEQ_URL}/api/events/raw?clef`, header `X-Seq-ApiKey`.
+Central logging is optional and not tied to one product. The app emits its own events (below); **event sinks** deliver them to external systems. `EVENT_SINKS` selects zero or more sinks; with none, no events leave the app. v0.1 ships one sink, `seq`; others (e.g. OpenTelemetry/OTLP, JSON lines on stdout) can be added later (ADR 0007).
+
+### Events
+
+Event names, levels, message templates and properties are a public contract, independent of any sink.
 
 | Event (`EventType`) | Level | Message template |
 | --- | --- | --- |
@@ -162,12 +166,27 @@ Seq ingestion: CLEF over HTTP, `POST {SEQ_URL}/api/events/raw?clef`, header `X-S
 | `AppError` | Error | exception with stack trace |
 | `LoginFailed` | Warning | `Failed login from {ClientIp}` |
 
-Common properties on every event: `Application`, `Script`, `RunId`, `Trigger`, `Target`.
+Common properties on every event: `Application`, `Script`, `RunId`, `Trigger`, `Target`. Every event also carries a UTC timestamp and, for `AppError`, the exception.
 
-- Events are sent in batches every 1–2 s.
-- If Seq is unavailable, events are buffered in memory (bounded, oldest dropped first, with a counter) and retried. Seq problems never fail a run.
-- Secret values are masked before events are built.
-- Seq is optional: without `SEQ_URL` the app runs normally.
+### Dispatcher
+
+A shared dispatcher sits between the app and the sinks, so every sink behaves the same:
+
+- Secret values are masked before events are built; sinks never see unmasked values.
+- Events are delivered to each sink in batches every 1–2 s.
+- Each sink has its own bounded in-memory buffer (oldest dropped first, with a dropped-event counter written to the app log) and retries while its target is unavailable. One slow or failing sink does not delay the others.
+- Sink problems never fail a run and never block the event loop.
+
+### Sinks
+
+A sink implements one small interface: it receives a batch of events, converts them to its target's format and sends them. Adding a sink means adding one module under `events/sinks/`, registering its name, and adding its settings with their own prefix; no other code changes.
+
+At startup, an unknown name in `EVENT_SINKS` or a listed sink with missing required settings stops the app with a clear error.
+
+#### `seq`
+
+- CLEF over HTTP: `POST {SEQ_URL}/api/events/raw?clef`, header `X-Seq-ApiKey` when `SEQ_API_KEY` is set.
+- Mapping: `@t` timestamp, `@mt` message template, `@l` level, `@x` exception, `EventType` and all properties as top-level fields.
 
 ## 6. Configuration (environment variables)
 
@@ -179,7 +198,8 @@ Common properties on every event: `Application`, `Script`, `RunId`, `Trigger`, `
 | `DEFAULT_LANGUAGE` | no | default `en`; UI language when neither the language cookie nor `Accept-Language` matches a supported language (§10) |
 | `SCRIPTS_DIR` / `DATA_DIR` / `CONFIG_DIR` | no | defaults `/scripts`, `/data`, `/config` |
 | `KEEP_RUNS_DEFAULT` | no | default `3` |
-| `SEQ_URL`, `SEQ_API_KEY` | no | Seq disabled when unset |
+| `EVENT_SINKS` | no | comma-separated event sinks, e.g. `seq`; default empty (no central logging) |
+| `SEQ_URL`, `SEQ_API_KEY` | when `seq` is in `EVENT_SINKS` | `SEQ_URL` required; `SEQ_API_KEY` optional |
 | `SSH_HOST`, `SSH_PORT`, `SSH_USER` | for host scripts | |
 | `SSH_KEY_PATH`, `SSH_KNOWN_HOSTS_PATH` | no | defaults under `/config/ssh/` |
 | `NTFY_URL` | no | M2 |
@@ -192,7 +212,7 @@ The panel executes arbitrary code by design. It is protected by access control, 
 - **Login**: one account, argon2 hash, signed session cookie (`HttpOnly`, `SameSite=Strict`, `Secure` when behind HTTPS), CSRF tokens on all state-changing requests, rate limit (5 failures per 15 minutes per IP), logout.
 - **Container**: non-root user, no `privileged`, no Docker socket; only `/scripts`, `/config`, `/data` mounted.
 - **SSH to host**: dedicated host user (e.g. `runner`) and a key used only by the app. Recommended `authorized_keys` options: `from="<docker network>",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding`. Root only for specific scripts via `sudoers`. Host key pinned.
-- **Secrets**: stored in `secrets.env`, injected only when listed in the manifest, masked in logs and Seq.
+- **Secrets**: stored in `secrets.env`, injected only when listed in the manifest, masked in logs and events.
 - **Script checks** (M2): `shellcheck` for `.sh`, `ruff` for `.py`, results shown in the editor; informational, not blocking.
 
 ## 8. UI (pages)
@@ -222,6 +242,6 @@ The UI is available in English (`en`) and Polish (`pl`) from v0.1. English is th
   3. `DEFAULT_LANGUAGE` (default `en`).
 - **Switcher**: available on every page, including the login page. Changing the language is a POST request (CSRF-protected) that sets the cookie and redirects back to the same page.
 - **Formatting**: dates, times, durations and numbers shown in the UI are formatted for the active language (Babel), in the configured timezone.
-- **Not translated**: Seq events and their message templates, the app's own logs, script output, HTTP API (webhook) responses and error messages, and the content of `script.yaml` files (names, descriptions, parameter labels and help are shown as written).
+- **Not translated**: events and their message templates, the app's own logs, script output, HTTP API (webhook) responses and error messages, and the content of `script.yaml` files (names, descriptions, parameter labels and help are shown as written).
 - Catalogs are compiled (`.mo`) during the image build and are not committed.
 - The HTML `lang` attribute matches the active language.
