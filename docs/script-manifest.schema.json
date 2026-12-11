@@ -1,0 +1,481 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "CheckboxParam": {
+      "additionalProperties": false,
+      "description": "A checkbox; passed to the script as `true` or `false`.",
+      "properties": {
+        "name": {
+          "description": "Passed to the script as `PARAM_<NAME>`.",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "description": "Shown in the run form.",
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "help": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hint shown below the field.",
+          "title": "Help"
+        },
+        "type": {
+          "const": "checkbox",
+          "title": "Type",
+          "type": "string"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "type"
+      ],
+      "title": "CheckboxParam",
+      "type": "object"
+    },
+    "NumberParam": {
+      "additionalProperties": false,
+      "description": "A number field.",
+      "properties": {
+        "name": {
+          "description": "Passed to the script as `PARAM_<NAME>`.",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "description": "Shown in the run form.",
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "help": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hint shown below the field.",
+          "title": "Help"
+        },
+        "type": {
+          "const": "number",
+          "title": "Type",
+          "type": "string"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "type"
+      ],
+      "title": "NumberParam",
+      "type": "object"
+    },
+    "RunSpec": {
+      "additionalProperties": false,
+      "description": "Where and what to run.",
+      "properties": {
+        "target": {
+          "description": "`local` or the name of a configured host, e.g. `host`.",
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "title": "Target",
+          "type": "string"
+        },
+        "command": {
+          "description": "Local: a .py or .sh file relative to the script folder. Host: the full command line.",
+          "minLength": 1,
+          "title": "Command",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "command"
+      ],
+      "title": "RunSpec",
+      "type": "object"
+    },
+    "Schedule": {
+      "additionalProperties": false,
+      "description": "When the script runs on its own.",
+      "properties": {
+        "cron": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Five-field cron expression evaluated in the configured time zone, e.g. `30 2 * * *`.",
+          "title": "Cron"
+        }
+      },
+      "title": "Schedule",
+      "type": "object"
+    },
+    "SelectParam": {
+      "additionalProperties": false,
+      "description": "A choice from a fixed list of options.",
+      "properties": {
+        "name": {
+          "description": "Passed to the script as `PARAM_<NAME>`.",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "description": "Shown in the run form.",
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "help": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hint shown below the field.",
+          "title": "Help"
+        },
+        "type": {
+          "const": "select",
+          "title": "Type",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Options",
+          "type": "array"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "type",
+        "options"
+      ],
+      "title": "SelectParam",
+      "type": "object"
+    },
+    "TextParam": {
+      "additionalProperties": false,
+      "description": "A single-line text field.",
+      "properties": {
+        "name": {
+          "description": "Passed to the script as `PARAM_<NAME>`.",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "description": "Shown in the run form.",
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "help": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hint shown below the field.",
+          "title": "Help"
+        },
+        "type": {
+          "const": "text",
+          "title": "Type",
+          "type": "string"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "type"
+      ],
+      "title": "TextParam",
+      "type": "object"
+    },
+    "TextareaParam": {
+      "additionalProperties": false,
+      "description": "A multi-line text field.",
+      "properties": {
+        "name": {
+          "description": "Passed to the script as `PARAM_<NAME>`.",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "description": "Shown in the run form.",
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "help": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hint shown below the field.",
+          "title": "Help"
+        },
+        "type": {
+          "const": "textarea",
+          "title": "Type",
+          "type": "string"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "type"
+      ],
+      "title": "TextareaParam",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The contents of a valid `script.yaml`.",
+  "properties": {
+    "name": {
+      "description": "Display name.",
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "description": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Description"
+    },
+    "run": {
+      "$ref": "#/$defs/RunSpec"
+    },
+    "params": {
+      "description": "Parameters asked for in the run form.",
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "checkbox": "#/$defs/CheckboxParam",
+            "number": "#/$defs/NumberParam",
+            "select": "#/$defs/SelectParam",
+            "text": "#/$defs/TextParam",
+            "textarea": "#/$defs/TextareaParam"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/TextParam"
+          },
+          {
+            "$ref": "#/$defs/TextareaParam"
+          },
+          {
+            "$ref": "#/$defs/NumberParam"
+          },
+          {
+            "$ref": "#/$defs/CheckboxParam"
+          },
+          {
+            "$ref": "#/$defs/SelectParam"
+          }
+        ]
+      },
+      "title": "Params",
+      "type": "array"
+    },
+    "schedule": {
+      "$ref": "#/$defs/Schedule"
+    },
+    "timeout": {
+      "default": "1h",
+      "description": "Maximum run time: a whole number with s, m, h or d, e.g. `30s`, `15m`, `2h`.",
+      "examples": [
+        "30s",
+        "15m"
+      ],
+      "pattern": "^[1-9][0-9]*[smhd]$",
+      "title": "Timeout",
+      "type": "string"
+    },
+    "keep_runs": {
+      "anyOf": [
+        {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Number of runs whose logs are kept; when omitted, `KEEP_RUNS_DEFAULT` applies.",
+      "title": "Keep Runs"
+    },
+    "concurrency": {
+      "default": "skip",
+      "description": "What happens when the script is triggered while it is running.",
+      "enum": [
+        "skip",
+        "queue"
+      ],
+      "title": "Concurrency",
+      "type": "string"
+    },
+    "secrets": {
+      "description": "Names of keys from `secrets.env` to pass to the script.",
+      "items": {
+        "pattern": "^[A-Z_][A-Z0-9_]*$",
+        "type": "string"
+      },
+      "title": "Secrets",
+      "type": "array"
+    },
+    "notify": {
+      "default": true,
+      "description": "Send a notification when a run fails or times out (M2).",
+      "title": "Notify",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "name",
+    "run"
+  ],
+  "title": "Marten script manifest (script.yaml)",
+  "type": "object"
+}

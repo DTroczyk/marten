@@ -8,7 +8,7 @@ DOCKER_RUN = docker run --rm --user "$$(id -u):$$(id -g)" \
 	-e HOME=/tmp -e UV_CACHE_DIR=/repo/.uv-cache -e UV_PROJECT_ENVIRONMENT=/tmp/venv -e UV_LINK_MODE=copy \
 	-v "$(CURDIR):/repo" -w /repo $(UV_IMAGE)
 
-.PHONY: help check test fmt migrate migration check-docker test-docker fmt-docker
+.PHONY: help check test fmt migrate migration check-docker test-docker fmt-docker schema schema-docker
 
 help: ## List available targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -37,6 +37,12 @@ test-docker: ## Same as test, inside a uv container
 
 fmt-docker: ## Same as fmt, inside a uv container
 	$(DOCKER_RUN) sh -c "uv run ruff format . && uv run ruff check --fix ."
+
+schema: ## Export the script.yaml JSON Schema to docs/ (needs uv)
+	uv run python -m marten.manifest.schema docs/script-manifest.schema.json
+
+schema-docker: ## Same as schema, inside a uv container
+	$(DOCKER_RUN) uv run python -m marten.manifest.schema docs/script-manifest.schema.json
 
 # Base image versions are defined once, in the Dockerfile.
 PYTHON_VERSION := $(shell sed -n 's/^ARG PYTHON_VERSION=//p' Dockerfile)

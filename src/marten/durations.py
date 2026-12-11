@@ -3,6 +3,9 @@
 import re
 from datetime import timedelta
 
+DURATION_PATTERN = r"^[1-9][0-9]*[smhd]$"
+"""Regular expression for a duration, as published in JSON Schemas."""
+
 _DURATION_RE = re.compile(r"^(?P<value>[1-9][0-9]*)(?P<unit>[smhd])$")
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 

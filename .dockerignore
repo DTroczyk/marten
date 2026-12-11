@@ -11,6 +11,9 @@ coverage.xml
 htmlcov
 **/__pycache__
 docs
+# ...except what the tests compare against
+!docs/spec.md
+!docs/script-manifest.schema.json
 data
 config
 secrets

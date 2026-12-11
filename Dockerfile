@@ -51,6 +51,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-install-project
 COPY tools ./tools
 COPY tests ./tests
+COPY examples ./examples
+COPY docs/spec.md docs/script-manifest.schema.json ./docs/
 RUN --mount=type=cache,target=/root/.cache/uv \
     sh tools/check.sh
 

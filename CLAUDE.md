@@ -32,7 +32,7 @@ The UI itself is multilingual (spec §10): UI strings are written in English in 
 | Live logs | Server-Sent Events |
 | i18n | gettext catalogs via Babel, Jinja2 i18n extension |
 | Database | SQLite via SQLAlchemy 2.0 (async, aiosqlite) + Alembic |
-| Settings | pydantic-settings (with `<NAME>_FILE` for secrets); `script.yaml` modelled with Pydantic v2 |
+| Settings | pydantic-settings (with `<NAME>_FILE` for secrets); `script.yaml` parsed with PyYAML (`safe_load`) and modelled with Pydantic v2 |
 | Scheduling | croniter + own asyncio loop (no APScheduler) |
 | SSH | asyncssh |
 | ASGI server | uvicorn |
@@ -82,6 +82,7 @@ make migrate    # alembic upgrade head on DATA_DIR (the app also migrates at sta
 make migration name="add runs table"   # alembic revision --autogenerate
 make image      # build the production image as marten:local
 make test-image # checks in the image test stage + smoke tests of the runtime image (what CI and the server run)
+make schema     # export the script.yaml JSON Schema to docs/script-manifest.schema.json (schema-docker: in a container)
 make i18n       # extract messages and update all .po catalogs
 make i18n-compile   # compile .po catalogs to .mo
 make i18n-add lang=de   # start a catalog for a new language

@@ -1,0 +1,177 @@
+"""Tests for discovering script folders and reading script.yaml files."""
+
+import logging
+import os
+from pathlib import Path
+
+import pytest
+
+from marten.manifest.discovery import (
+    MAX_MANIFEST_BYTES,
+    ScriptEntry,
+    discover_scripts,
+    scan_signature,
+)
+
+VALID = "name: Demo\nrun:\n  target: local\n  command: main.py\n"
+HOSTS = frozenset({"host"})
+
+
+def add_script(root: Path, script_id: str, manifest: str | bytes, command: bool = True) -> Path:
+    """Create a script folder with ``script.yaml`` and, optionally, ``main.py``."""
+    folder = root / script_id
+    folder.mkdir(parents=True)
+    path = folder / "script.yaml"
+    if isinstance(manifest, bytes):
+        path.write_bytes(manifest)
+    else:
+        path.write_text(manifest, encoding="utf-8")
+    if command:
+        (folder / "main.py").write_text("print('hi')\n")
+    return folder
+
+
+def by_id(entries: list[ScriptEntry]) -> dict[str, ScriptEntry]:
+    return {entry.id: entry for entry in entries}
+
+
+def messages(entry: ScriptEntry) -> str:
+    return " | ".join(str(error) for error in entry.errors)
+
+
+def test_discovers_valid_and_invalid_scripts(tmp_path: Path) -> None:
+    add_script(tmp_path, "valid", VALID)
+    add_script(tmp_path, "unknown-field", VALID + "colour: red\n")
+    add_script(tmp_path, "broken_yaml", "name: [unclosed\n")
+    (tmp_path / "no-manifest").mkdir()
+    (tmp_path / "README.md").write_text("not a script")
+
+    entries = discover_scripts(tmp_path, HOSTS)
+
+    assert [e.id for e in entries] == ["broken_yaml", "unknown-field", "valid"]
+    scripts = by_id(entries)
+    assert scripts["valid"].valid
+    assert scripts["valid"].errors == ()
+    assert scripts["valid"].path == tmp_path / "valid"
+    assert scripts["unknown-field"].manifest is None
+    assert messages(scripts["unknown-field"]) == "colour: unknown field"
+    assert not scripts["broken_yaml"].valid
+
+
+def test_yaml_syntax_error_reports_line_and_column(tmp_path: Path) -> None:
+    add_script(tmp_path, "broken", "name: Demo\nrun:\n  target: local\n   command: main.py\n")
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    assert "invalid YAML at line 4, column" in messages(entry)
+
+
+@pytest.mark.parametrize("content", ["", "- a\n- b\n", "just text\n", "null\n"])
+def test_top_level_must_be_a_mapping(tmp_path: Path, content: str) -> None:
+    add_script(tmp_path, "demo", content)
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    assert "must be a mapping" in messages(entry)
+
+
+def test_non_utf8_file_is_reported(tmp_path: Path) -> None:
+    add_script(tmp_path, "demo", b"name: \xff\xfe\n")
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    assert "not valid UTF-8" in messages(entry)
+
+
+def test_oversized_file_is_reported(tmp_path: Path) -> None:
+    add_script(tmp_path, "demo", VALID + "#" * MAX_MANIFEST_BYTES)
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    assert "larger than 256 KiB" in messages(entry)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+def test_unreadable_file_is_reported(tmp_path: Path) -> None:
+    manifest = add_script(tmp_path, "demo", VALID) / "script.yaml"
+    manifest.chmod(0)
+    try:
+        [entry] = discover_scripts(tmp_path, HOSTS)
+    finally:
+        manifest.chmod(0o644)
+    assert "cannot read script.yaml" in messages(entry)
+
+
+def test_python_tags_are_not_constructed(tmp_path: Path) -> None:
+    add_script(tmp_path, "demo", "!!python/object/apply:os.system ['echo pwned']\n")
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    assert "invalid YAML" in messages(entry)
+
+
+@pytest.mark.parametrize("folder", ["Upper", "with space", "dots.here"])
+def test_invalid_folder_names_are_listed_with_an_error(tmp_path: Path, folder: str) -> None:
+    add_script(tmp_path, folder, VALID)
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    assert entry.id == folder
+    assert not entry.valid
+    assert "is not a valid script id" in messages(entry)
+
+
+def test_folder_symlinked_outside_scripts_dir_is_rejected(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    outside = add_script(tmp_path, "outside", VALID)
+    (scripts / "linked").symlink_to(outside, target_is_directory=True)
+    [entry] = discover_scripts(scripts, HOSTS)
+    assert "resolves outside the scripts folder" in messages(entry)
+
+
+def test_unknown_host_and_missing_command(tmp_path: Path) -> None:
+    add_script(tmp_path, "remote", "name: R\nrun:\n  target: host\n  command: backup\n")
+    add_script(tmp_path, "local", VALID, command=False)
+    scripts = by_id(discover_scripts(tmp_path, frozenset()))
+    assert "run.target: host 'host' is not configured" in messages(scripts["remote"])
+    assert "run.command: file 'main.py' not found" in messages(scripts["local"])
+
+
+def test_watched_files_include_the_local_command(tmp_path: Path) -> None:
+    folder = add_script(tmp_path, "demo", VALID, command=False)
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    assert entry.watched_files == (folder / "script.yaml", (folder / "main.py").resolve())
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        "run: oops\n",
+        "run:\n  target: host\n  command: x\n",
+        "run:\n  target: local\n  command: 1\n",
+        "run:\n  target: local\n  command: ../x.py\n",
+    ],
+)
+def test_watched_files_without_a_local_command(tmp_path: Path, run: str) -> None:
+    folder = add_script(tmp_path, "demo", f"name: Demo\n{run}")
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    assert entry.watched_files == (folder / "script.yaml",)
+
+
+def test_missing_scripts_dir_yields_nothing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        assert discover_scripts(tmp_path / "missing", HOSTS) == []
+    assert "does not exist" in caplog.text
+
+
+def test_signature_changes_with_manifests(tmp_path: Path) -> None:
+    empty = scan_signature(tmp_path)
+    folder = add_script(tmp_path, "demo", VALID)
+    added = scan_signature(tmp_path)
+    assert added != empty
+    (folder / "script.yaml").write_text(VALID + "description: longer\n")
+    assert scan_signature(tmp_path) != added
+
+
+def test_signature_tracks_extra_files(tmp_path: Path) -> None:
+    extra = tmp_path / "demo" / "main.py"
+    before = scan_signature(tmp_path, [extra])
+    add_script(tmp_path, "demo", VALID)
+    assert scan_signature(tmp_path, [extra]) != before
+    assert scan_signature(tmp_path / "missing", [extra]) == ((str(extra), *_stat(extra)),)
+
+
+def _stat(path: Path) -> tuple[int, int]:
+    stat = path.stat()
+    return (stat.st_mtime_ns, stat.st_size)
