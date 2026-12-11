@@ -38,6 +38,9 @@ KNOWN_EVENT_SINKS = ("seq",)
 
 MIN_SECRET_KEY_LENGTH = 32
 
+SSH_HOST_NAME = "host"
+"""Name of the host defined by the ``SSH_*`` settings, used as ``run.target`` in manifests."""
+
 _BASE_PATH_RE = re.compile(r"^(/[A-Za-z0-9._~-]+)+$")
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
 _LANGUAGE_RE = re.compile(r"^[a-z]{2,3}(_[A-Z]{2})?$")
@@ -245,6 +248,11 @@ class Settings(BaseSettings):
         if self.ssh_known_hosts_path is None:
             self.ssh_known_hosts_path = self.config_dir / "ssh" / "known_hosts"
         return self
+
+    @property
+    def host_names(self) -> frozenset[str]:
+        """Names of the configured hosts that scripts can target besides ``local``."""
+        return frozenset({SSH_HOST_NAME}) if self.ssh_host else frozenset()
 
     @property
     def timezone(self) -> ZoneInfo:

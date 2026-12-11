@@ -18,8 +18,10 @@ classifiers = [
 dependencies = [
     "aiosqlite>=0.22.1",
     "alembic>=1.20.1",
+    "croniter>=7.0.0",
     "fastapi>=0.167.0",
     "pydantic-settings>=2.16.4",
+    "pyyaml>=6.0.4",
     "sqlalchemy[asyncio]>=2.1.10",
     "uvicorn>=0.56.0",
 ]
@@ -41,6 +43,8 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "ruff>=0.17.6",
+    "types-croniter>=6.2.4.20261122",
+    "types-pyyaml>=6.0.12.20261206",
 ]
 
 [tool.ruff]

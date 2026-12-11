@@ -1,0 +1,11 @@
+name: Backup offsite
+run:
+  target: host
+  command: /opt/scripts/backup.sh --offsite
+params:
+  - name: disks_connected
+    label: Offsite disks connected
+    type: checkbox
+    required: true
+timeout: 6h
+keep_runs: 5

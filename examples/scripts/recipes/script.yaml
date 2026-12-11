@@ -1,0 +1,16 @@
+name: Recipes from links
+description: Fetches recipes and converts them to my format
+run:
+  target: local
+  command: main.py
+params:
+  - name: links
+    label: Links (one per line)
+    type: textarea
+    required: true
+schedule:
+  cron: null
+timeout: 2h
+keep_runs: 3
+concurrency: skip
+secrets: [OLLAMA_URL]
