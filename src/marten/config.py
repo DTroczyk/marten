@@ -1,0 +1,279 @@
+"""Application settings, loaded from environment variables (spec §6).
+
+This is the only module that reads the process environment.
+"""
+
+import os
+import re
+from datetime import timedelta
+from ipaddress import IPv4Network, IPv6Network, ip_network
+from pathlib import Path
+from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import (
+    AnyHttpUrl,
+    Field,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+from pydantic.fields import FieldInfo
+from pydantic_core import ErrorDetails
+from pydantic_settings import (
+    BaseSettings,
+    NoDecode,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
+
+from marten.durations import parse_duration
+
+SECRET_FIELDS = ("app_password_hash", "app_secret_key", "seq_api_key", "notify_urls")
+"""Settings that may also be given as ``<NAME>_FILE`` and are never logged or shown."""
+
+KNOWN_EVENT_SINKS = ("seq",)
+"""Event sink names accepted in ``EVENT_SINKS``; replaced by the sink registry in M1-10."""
+
+MIN_SECRET_KEY_LENGTH = 32
+
+_BASE_PATH_RE = re.compile(r"^(/[A-Za-z0-9._~-]+)+$")
+_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
+_LANGUAGE_RE = re.compile(r"^[a-z]{2,3}(_[A-Z]{2})?$")
+
+IPNetwork = IPv4Network | IPv6Network
+
+
+class ConfigurationError(Exception):
+    """Raised when the settings are invalid; ``problems`` holds one line per problem."""
+
+    def __init__(self, problems: list[str]) -> None:
+        self.problems = problems
+        super().__init__("invalid configuration:\n" + "\n".join(f"  - {p}" for p in problems))
+
+
+class _SecretFilesSource(PydanticBaseSettingsSource):
+    """Reads ``<NAME>_FILE`` variables (Docker/Compose secrets) for secret settings."""
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        """Not used: values are collected in ``__call__``."""
+        return None, field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        values: dict[str, Any] = {}
+        problems: list[str] = []
+        for name in SECRET_FIELDS:
+            env_name = name.upper()
+            file_var = f"{env_name}_FILE"
+            path = os.environ.get(file_var)
+            if not path:
+                continue
+            if os.environ.get(env_name):
+                problems.append(f"{env_name}: set either {env_name} or {file_var}, not both")
+                continue
+            try:
+                values[name] = Path(path).read_text(encoding="utf-8").rstrip("\r\n")
+            except OSError as exc:
+                problems.append(f"{file_var}: cannot read {path}: {exc.strerror}")
+        if problems:
+            raise ConfigurationError(problems)
+        return values
+
+
+def _split_list(value: object) -> object:
+    """Turn a comma-separated environment value into a list of non-empty items."""
+    if isinstance(value, str):
+        return [item.strip() for item in value.split(",") if item.strip()]
+    return value
+
+
+class Settings(BaseSettings):
+    """All configuration of the app. Construct it with :func:`load_settings`."""
+
+    model_config = SettingsConfigDict(
+        case_sensitive=False,
+        env_ignore_empty=True,
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    auth_mode: Literal["password", "proxy"] = "password"
+    app_password_hash: SecretStr | None = None
+    app_secret_key: SecretStr
+    auth_proxy_header: str = "Remote-User"
+    auth_proxy_logout_url: AnyHttpUrl | None = None
+    trusted_proxies: Annotated[list[IPNetwork], NoDecode] = Field(default_factory=list)
+
+    base_path: str = ""
+    public_url: AnyHttpUrl | None = None
+
+    tz: str = "UTC"
+    default_language: str = "en"
+
+    scripts_dir: Path = Path("/scripts")
+    data_dir: Path = Path("/data")
+    config_dir: Path = Path("/config")
+    keep_runs_default: int = Field(default=3, ge=1, le=100)
+
+    event_sinks: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    seq_url: AnyHttpUrl | None = None
+    seq_api_key: SecretStr | None = None
+
+    ssh_host: str | None = None
+    ssh_port: int = Field(default=22, ge=1, le=65535)
+    ssh_user: str | None = None
+    ssh_key_path: Path | None = None
+    ssh_known_hosts_path: Path | None = None
+
+    notify_urls: SecretStr | None = None
+    session_max_age: timedelta = timedelta(days=7)
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Read init arguments, then environment variables, then ``<NAME>_FILE`` secrets."""
+        return init_settings, env_settings, _SecretFilesSource(settings_cls)
+
+    @field_validator("app_password_hash")
+    @classmethod
+    def _check_password_hash(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and not value.get_secret_value().startswith("$argon2"):
+            msg = "must be an argon2 hash (starts with $argon2)"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("app_secret_key")
+    @classmethod
+    def _check_secret_key(cls, value: SecretStr) -> SecretStr:
+        if len(value.get_secret_value()) < MIN_SECRET_KEY_LENGTH:
+            msg = f"must be at least {MIN_SECRET_KEY_LENGTH} characters long"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("auth_proxy_header")
+    @classmethod
+    def _check_header_name(cls, value: str) -> str:
+        if not _HEADER_NAME_RE.fullmatch(value):
+            msg = "must be an HTTP header name (letters, digits and -)"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("trusted_proxies", mode="before")
+    @classmethod
+    def _parse_trusted_proxies(cls, value: object) -> object:
+        items = _split_list(value)
+        if not isinstance(items, list):
+            return items
+        try:
+            return [
+                ip_network(item, strict=False) if isinstance(item, str) else item for item in items
+            ]
+        except ValueError as exc:
+            msg = f"must be comma-separated IP addresses or CIDR ranges ({exc})"
+            raise ValueError(msg) from exc
+
+    @field_validator("base_path", mode="before")
+    @classmethod
+    def _normalise_base_path(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        path = value.strip().rstrip("/")
+        if path and (
+            not _BASE_PATH_RE.fullmatch(path) or "/../" in f"{path}/" or "/./" in f"{path}/"
+        ):
+            msg = "must look like /marten or /apps/marten (letters, digits, . _ ~ -)"
+            raise ValueError(msg)
+        return path
+
+    @field_validator("tz")
+    @classmethod
+    def _check_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            msg = f"unknown time zone {value!r}; use an IANA name such as Europe/Warsaw"
+            raise ValueError(msg) from exc
+        return value
+
+    @field_validator("default_language")
+    @classmethod
+    def _check_language(cls, value: str) -> str:
+        if not _LANGUAGE_RE.fullmatch(value):
+            msg = "must be a language code such as en or pl"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("event_sinks", mode="before")
+    @classmethod
+    def _parse_event_sinks(cls, value: object) -> object:
+        items = _split_list(value)
+        if not isinstance(items, list):
+            return items
+        names = list(dict.fromkeys(str(item).lower() for item in items))
+        unknown = [name for name in names if name not in KNOWN_EVENT_SINKS]
+        if unknown:
+            available = ", ".join(KNOWN_EVENT_SINKS)
+            msg = f"unknown event sink(s) {', '.join(unknown)}; available: {available}"
+            raise ValueError(msg)
+        return names
+
+    @field_validator("session_max_age", mode="before")
+    @classmethod
+    def _parse_session_max_age(cls, value: object) -> object:
+        return parse_duration(value) if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def _check_combinations(self) -> "Settings":
+        problems: list[str] = []
+        if self.auth_mode == "password" and self.app_password_hash is None:
+            problems.append("APP_PASSWORD_HASH: required when AUTH_MODE=password")
+        if self.auth_mode == "proxy" and not self.trusted_proxies:
+            problems.append("TRUSTED_PROXIES: required when AUTH_MODE=proxy")
+        if "seq" in self.event_sinks and self.seq_url is None:
+            problems.append("SEQ_URL: required when EVENT_SINKS contains seq")
+        if problems:
+            raise ValueError("; ".join(problems))
+        if self.ssh_key_path is None:
+            self.ssh_key_path = self.config_dir / "ssh" / "id_ed25519"
+        if self.ssh_known_hosts_path is None:
+            self.ssh_known_hosts_path = self.config_dir / "ssh" / "known_hosts"
+        return self
+
+    @property
+    def timezone(self) -> ZoneInfo:
+        """The configured time zone, used for cron evaluation and display."""
+        return ZoneInfo(self.tz)
+
+
+def _describe(error: ErrorDetails) -> list[str]:
+    """Turn one pydantic error into readable lines that name the environment variable."""
+    location = error.get("loc", ())
+    if not location:
+        # Cross-field errors already name their variables.
+        message = str(error.get("msg", "")).removeprefix("Value error, ")
+        return message.split("; ")
+    variable = str(location[0]).upper()
+    if error.get("type") == "missing":
+        return [f"{variable}: required setting is missing"]
+    message = str(error.get("msg", "")).removeprefix("Value error, ")
+    return [f"{variable}: {message}"]
+
+
+def load_settings() -> Settings:
+    """Load and validate settings from the environment.
+
+    Raises :class:`ConfigurationError` listing every problem; input values are never included,
+    so secrets cannot leak into the message.
+    """
+    try:
+        return Settings()  # type: ignore[call-arg]  # values come from the environment
+    except ValidationError as exc:
+        problems = [line for error in exc.errors(include_input=False) for line in _describe(error)]
+        raise ConfigurationError(problems) from None

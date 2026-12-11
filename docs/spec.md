@@ -202,7 +202,7 @@ At startup, an unknown name in `EVENT_SINKS` or a listed sink with missing requi
 | `AUTH_PROXY_HEADER` | no | `proxy` mode: header carrying the authenticated user, default `Remote-User` |
 | `AUTH_PROXY_LOGOUT_URL` | no | `proxy` mode: where the Logout link points (the proxy's logout) |
 | `TRUSTED_PROXIES` | in `proxy` mode | comma-separated IPs/CIDRs of reverse proxies whose `X-Forwarded-*` and identity headers are trusted; default empty |
-| `BASE_PATH` | no | path prefix when served under a subpath, e.g. `/marten`; default empty |
+| `BASE_PATH` | no | path prefix when served under a subpath, e.g. `/marten`; default empty. All routes, including `/health`, live under it; the reverse proxy forwards the path unchanged (no prefix stripping) |
 | `PUBLIC_URL` | no | external address of the panel including `BASE_PATH`, e.g. `https://home.example/marten`; used for links in notifications (M2) |
 | `TZ` | no | default `UTC`; used for cron and display |
 | `DEFAULT_LANGUAGE` | no | default `en`; UI language when neither the language cookie nor `Accept-Language` matches a supported language (§10) |
@@ -213,7 +213,7 @@ At startup, an unknown name in `EVENT_SINKS` or a listed sink with missing requi
 | `SSH_HOST`, `SSH_PORT`, `SSH_USER` | for host scripts | define the host named `host` |
 | `SSH_KEY_PATH`, `SSH_KNOWN_HOSTS_PATH` | no | defaults under `/config/ssh/` |
 | `NOTIFY_URLS` | no | M2: comma-separated [Apprise](https://github.com/caronc/apprise) URLs, e.g. `discord://<webhook_id>/<webhook_token>`; notifications disabled when empty |
-| `SESSION_MAX_AGE` | no | default 7 days |
+| `SESSION_MAX_AGE` | no | duration such as `12h` or `7d`; default `7d` |
 | `PUID`, `PGID` | no | image only: user and group id the app runs as, default `1000` (§7) |
 
 **Secrets from files.** Every secret setting (`APP_PASSWORD_HASH`, `APP_SECRET_KEY`, `SEQ_API_KEY`, `NOTIFY_URLS`) can instead be given as `<NAME>_FILE` with the path of a file holding the value, e.g. `APP_SECRET_KEY_FILE=/run/secrets/marten_secret_key` (Docker/Compose secrets). Setting both `<NAME>` and `<NAME>_FILE` is a startup error. Secret settings are never logged or shown.
