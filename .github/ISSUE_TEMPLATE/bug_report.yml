@@ -1,0 +1,56 @@
+name: Bug report
+description: Something does not work as described in the documentation or the spec.
+labels: ["type: bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Security vulnerabilities must not be reported here**; use the private advisory form linked on the "New issue" page.
+        Never paste secrets, passwords, API keys or private hostnames.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Create a script with this script.yaml ...
+        2. Run it from ...
+        3. See ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Marten version
+      description: Shown by `GET /health`, or the image tag / commit.
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment
+      options:
+        - docker compose
+        - Docker (other)
+        - Unraid
+        - From source
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Host OS and architecture, reverse proxy, event sinks, anything relevant.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant app or run logs, with secrets removed.
+      render: text

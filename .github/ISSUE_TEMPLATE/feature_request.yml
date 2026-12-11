@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest an improvement or a new integration.
+labels: ["type: feature", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea! Please check the [roadmap](https://github.com/DTroczyk/marten/blob/main/docs/roadmap.md) and the non-goals in the [spec](https://github.com/DTroczyk/marten/blob/main/docs/spec.md) first (for example multiple users, distributed workers and job dependencies are out of scope). The maintainer decides what fits.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what makes it hard today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How could Marten help? If it is about another tool ("I use X"), name it.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and workarounds
+      description: What do you do now, or what else did you consider?
