@@ -323,8 +323,20 @@ Labels: type: chore, area: infra, priority: p2
 Estimate: 1h
 
 **Acceptance criteria**
-- [ ] Tag `v0.1.0`, CHANGELOG entry, image pushed to GHCR (private).
+- [ ] Tag `v0.1.0`, CHANGELOG entry, image `0.1.0` published to GHCR.
 - [ ] Maintainer's onsite backup and recipes script run successfully from the release image.
+
+### M1-17 ci(infra): publish the container image to GHCR
+Labels: type: chore, area: infra, priority: p1
+Estimate: 2h
+
+Image distribution per ADR 0009. Comes early in M1 so the maintainer can test every merged change on the server.
+
+**Acceptance criteria**
+- [ ] Every push to `main` publishes `ghcr.io/dtroczyk/marten:edge` and `:sha-<short>` after the test stage and the smoke tests pass.
+- [ ] Tags `vX.Y.Z` publish `X.Y.Z` and `X.Y` (plus `X` from 1.0); `latest` points to the newest stable release; pre-release tags publish only their exact version.
+- [ ] Images carry OCI labels, provenance and an SBOM attestation; only the publish job has `packages: write`.
+- [ ] README shows how to pull the image; the package is public and linked to the repository.
 
 ## M2 – Daily driver (v0.2.0)
 
@@ -503,8 +515,19 @@ Labels: type: chore, priority: p1
 Estimate: 3h
 
 **Acceptance criteria**
-- [ ] Repository public, `FUNDING.yml` added, release `v1.0.0` published.
+- [ ] `FUNDING.yml` added, release `v1.0.0` published on GHCR and Docker Hub.
 - [ ] Announcement posts prepared (r/selfhosted, selfh.st submission).
+
+### M3-10 ci(infra): publish stable releases to Docker Hub
+Labels: type: chore, area: infra, priority: p2
+Estimate: 2h
+
+Image distribution per ADR 0009: from 1.0, stable releases are also available on Docker Hub.
+
+**Acceptance criteria**
+- [ ] Non-pre-release tags from `v1.0.0` on are also pushed to Docker Hub as `X.Y.Z`, `X.Y`, `X` and `latest`; `edge` and pre-releases stay on GHCR only.
+- [ ] The Docker Hub image has the same digest, signature and SBOM as on GHCR (copied, not rebuilt).
+- [ ] Docker Hub credentials are repository secrets (access token, not password); the Docker Hub description is synced from the README.
 
 ## M4 – Backlog (after v1.0)
 
