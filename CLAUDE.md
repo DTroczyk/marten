@@ -32,12 +32,14 @@ The UI itself is multilingual (spec §10): UI strings are written in English in 
 | Live logs | Server-Sent Events |
 | i18n | gettext catalogs via Babel, Jinja2 i18n extension |
 | Database | SQLite via SQLAlchemy 2.0 (async, aiosqlite) + Alembic |
-| Settings | pydantic-settings; `script.yaml` modelled with Pydantic v2 |
+| Settings | pydantic-settings (with `<NAME>_FILE` for secrets); `script.yaml` modelled with Pydantic v2 |
 | Scheduling | croniter + own asyncio loop (no APScheduler) |
 | SSH | asyncssh |
+| ASGI server | uvicorn |
+| Notifications | Apprise (M2) |
 | Lint / format | ruff |
 | Types | mypy `--strict` |
-| Tests | pytest, pytest-asyncio, coverage; Playwright for e2e (M3) |
+| Tests | pytest, pytest-asyncio, coverage, httpx (test client); Playwright for e2e (M3) |
 | Container | multi-stage Dockerfile, non-root user, docker compose |
 
 Do not add dependencies that are not listed here without asking the maintainer first. Explain why the dependency is needed and what the alternative is.
@@ -115,13 +117,18 @@ The maintainer's workstation is Windows without Python or uv: run checks with `m
 - Use `logging` from the standard library for the app's own logs; script output goes through `logs/` and `events/`, never through the app logger. Core code emits events only through the dispatcher and never imports a specific sink.
 - Small functions, explicit names, docstrings on public functions. No dead code, no commented-out code.
 - Templates: server-rendered HTML with htmx attributes. Mobile-first layout. No inline JavaScript except tiny htmx glue.
+- Never build app URLs by hand (templates, redirects, htmx attributes, SSE endpoints, cookies): use `url_for` or the helper that applies `BASE_PATH`.
+- Keep integration points open (spec §11): hosts are looked up by name, the interpreter for a local script is chosen in one function, script secrets come through the provider interface, notifications go through Apprise, events through the dispatcher. Do not hard-code "the one host", "the one logger" or "the one notifier".
+- Blocking third-party libraries (e.g. Apprise) run via their async API or `asyncio.to_thread`, never directly on the event loop.
 - Every user-visible UI string goes through gettext (`{% trans %}` / `_()` in templates, `gettext` / `ngettext` in Python); no hard-coded UI text. Use `ngettext` for anything with a count. Dates, times and numbers in the UI are formatted with Babel for the active language. Events, app logs and API responses are not translated.
 
 ## Security rules (non-negotiable)
 
 This application executes arbitrary code by design. Treat every change as security-relevant.
 
-- Every route requires authentication except `/login`, `/health` and static assets. Webhooks use per-script tokens (M2).
+- Every route requires authentication except `/login`, `/health` and static assets. Webhooks use per-script tokens (M2); a future `/metrics` endpoint uses a token.
+- Forwarded headers (`X-Forwarded-*`) and the proxy identity header are trusted only from `TRUSTED_PROXIES`. In `AUTH_MODE=proxy`, requests from any other peer get 403.
+- The app process never runs as root; the image entrypoint only aligns `PUID`/`PGID` and drops privileges.
 - Every state-changing request (POST/PUT/DELETE) is CSRF-protected.
 - Never use `shell=True`. Local processes start with an argument list. Remote commands are built with `shlex.quote` for every parameter value.
 - SSH host keys are pinned via `known_hosts`; an unknown or changed key aborts the connection.
@@ -134,6 +141,7 @@ This application executes arbitrary code by design. Treat every change as securi
 
 - All schema changes via Alembic migrations. Never edit a migration that has been merged; add a new one.
 - Store timestamps in UTC; convert to the configured timezone only for display and cron evaluation.
+- No SQLite-specific SQL outside `db/`; keep migrations portable so PostgreSQL stays possible (spec §11).
 
 ## Tests
 

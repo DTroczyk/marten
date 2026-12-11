@@ -16,6 +16,7 @@ A lightweight, self-hosted web panel for running Python and shell scripts, with 
 - The last N runs per script are kept locally (default 3); all output can be sent to a central logging system through pluggable event sinks (§5).
 - Start, end, duration and failure of every run are reported as events.
 - Delivered as a Docker image with a docker compose example; single account with login; intended for LAN/VPN access only.
+- Fits existing self-hosted setups instead of assuming one tool: reverse proxy subpath and authentication, Docker secrets, `PUID`/`PGID`, pluggable central logging and notifications (§11).
 
 ### Non-goals
 
@@ -30,7 +31,7 @@ One container with four parts:
 - **Executor**: starts the process locally (`uv run` / `bash`) or on the host over SSH; streams output; enforces timeouts and concurrency.
 - **Storage**: SQLite for state; files for logs and run outputs.
 
-External services: the Docker host (SSH), configured event sinks such as Seq (HTTP), and anything scripts themselves call (e.g. Ollama).
+External services: the Docker host (SSH), configured event sinks such as Seq (HTTP), notification services via Apprise (M2), and anything scripts themselves call (e.g. Ollama).
 
 ### Source of truth
 
@@ -63,7 +64,7 @@ External services: the Docker host (SSH), configured event sinks such as Seq (HT
 3. Event `RunStarted`.
 4. Process start:
    - local `.py` → `uv run <command>`; local `.sh` → `bash <command>`; working directory = the script folder;
-   - host → the `run.command` over SSH as the configured user.
+   - host → the `run.command` over SSH to the named host, as its configured user.
 5. stdout and stderr are streamed line by line to the log file, to connected browsers (SSE) and as `RunOutput` events.
 6. End: exit code and duration recorded; event `RunFinished`, `RunFailed` or `RunTimedOut`. On timeout the whole process group (or the remote command) is terminated: SIGTERM, then SIGKILL after 10 s.
 7. Retention: runs beyond `keep_runs` for that script are deleted (database row, log file and outputs).
@@ -80,7 +81,7 @@ The script id is the folder name (lowercase letters, digits, `-`, `_`).
 name: Recipes from links
 description: Fetches recipes and converts them to my format
 run:
-  target: local            # local | host
+  target: local            # local | <host name>, e.g. host
   command: main.py         # .py → uv run, .sh → bash
 params:
   - name: links
@@ -117,7 +118,7 @@ keep_runs: 5
 | --- | --- | --- | --- |
 | `name` | yes | | display name |
 | `description` | no | | |
-| `run.target` | yes | | `local` or `host` |
+| `run.target` | yes | | `local` or the name of a configured host; the host set up with `SSH_*` is named `host` (§11) |
 | `run.command` | yes | | local: path relative to the folder; host: full command line |
 | `params` | no | `[]` | list, see below |
 | `schedule.cron` | no | `null` | 5-field cron, evaluated in the configured timezone |
@@ -125,6 +126,9 @@ keep_runs: 5
 | `keep_runs` | no | `KEEP_RUNS_DEFAULT` | 1–100 |
 | `concurrency` | no | `skip` | `skip` or `queue` |
 | `secrets` | no | `[]` | names of keys from `secrets.env` to inject |
+| `notify` | no | `true` | M2: send a notification when a run fails or times out (§11) |
+
+Host names follow `[a-z][a-z0-9_-]*`; `local` is reserved. Unknown fields are rejected, so new fields can be added later without ambiguity.
 
 Parameter types: `text`, `textarea`, `number`, `checkbox`, `select` (with `options`). Each parameter has `name` (`[a-z][a-z0-9_]*`), `label`, `type`, optional `required`, `default`, `help`.
 
@@ -192,25 +196,36 @@ At startup, an unknown name in `EVENT_SINKS` or a listed sink with missing requi
 
 | Variable | Required | Notes |
 | --- | --- | --- |
-| `APP_PASSWORD_HASH` | yes | argon2 hash; a CLI command generates it |
-| `APP_SECRET_KEY` | yes | session signing |
+| `AUTH_MODE` | no | `password` (default) or `proxy` (§7, M2) |
+| `APP_PASSWORD_HASH` | in `password` mode | argon2 hash; a CLI command generates it |
+| `APP_SECRET_KEY` | yes | session and CSRF signing; at least 32 characters |
+| `AUTH_PROXY_HEADER` | no | `proxy` mode: header carrying the authenticated user, default `Remote-User` |
+| `AUTH_PROXY_LOGOUT_URL` | no | `proxy` mode: where the Logout link points (the proxy's logout) |
+| `TRUSTED_PROXIES` | in `proxy` mode | comma-separated IPs/CIDRs of reverse proxies whose `X-Forwarded-*` and identity headers are trusted; default empty |
+| `BASE_PATH` | no | path prefix when served under a subpath, e.g. `/marten`; default empty |
+| `PUBLIC_URL` | no | external address of the panel including `BASE_PATH`, e.g. `https://home.example/marten`; used for links in notifications (M2) |
 | `TZ` | no | default `UTC`; used for cron and display |
 | `DEFAULT_LANGUAGE` | no | default `en`; UI language when neither the language cookie nor `Accept-Language` matches a supported language (§10) |
 | `SCRIPTS_DIR` / `DATA_DIR` / `CONFIG_DIR` | no | defaults `/scripts`, `/data`, `/config` |
 | `KEEP_RUNS_DEFAULT` | no | default `3` |
 | `EVENT_SINKS` | no | comma-separated event sinks, e.g. `seq`; default empty (no central logging) |
 | `SEQ_URL`, `SEQ_API_KEY` | when `seq` is in `EVENT_SINKS` | `SEQ_URL` required; `SEQ_API_KEY` optional |
-| `SSH_HOST`, `SSH_PORT`, `SSH_USER` | for host scripts | |
+| `SSH_HOST`, `SSH_PORT`, `SSH_USER` | for host scripts | define the host named `host` |
 | `SSH_KEY_PATH`, `SSH_KNOWN_HOSTS_PATH` | no | defaults under `/config/ssh/` |
-| `NTFY_URL` | no | M2 |
+| `NOTIFY_URLS` | no | M2: comma-separated [Apprise](https://github.com/caronc/apprise) URLs, e.g. `discord://<webhook_id>/<webhook_token>`; notifications disabled when empty |
 | `SESSION_MAX_AGE` | no | default 7 days |
+| `PUID`, `PGID` | no | image only: user and group id the app runs as, default `1000` (§7) |
+
+**Secrets from files.** Every secret setting (`APP_PASSWORD_HASH`, `APP_SECRET_KEY`, `SEQ_API_KEY`, `NOTIFY_URLS`) can instead be given as `<NAME>_FILE` with the path of a file holding the value, e.g. `APP_SECRET_KEY_FILE=/run/secrets/marten_secret_key` (Docker/Compose secrets). Setting both `<NAME>` and `<NAME>_FILE` is a startup error. Secret settings are never logged or shown.
 
 ## 7. Security model
 
 The panel executes arbitrary code by design. It is protected by access control, not by inspecting scripts. The README states clearly: LAN or VPN only, never exposed directly to the internet.
 
-- **Login**: one account, argon2 hash, signed session cookie (`HttpOnly`, `SameSite=Strict`, `Secure` when behind HTTPS), CSRF tokens on all state-changing requests, rate limit (5 failures per 15 minutes per IP), logout.
-- **Container**: non-root user, no `privileged`, no Docker socket; only `/scripts`, `/config`, `/data` mounted.
+- **Login** (`AUTH_MODE=password`): one account, argon2 hash, signed session cookie (`HttpOnly`, `SameSite=Strict`, `Secure` when behind HTTPS, `Path` = `BASE_PATH`), CSRF tokens on all state-changing requests, rate limit (5 failures per 15 minutes per client IP), logout.
+- **Reverse proxy authentication** (`AUTH_MODE=proxy`, M2): for setups behind Authelia, Authentik, oauth2-proxy and similar. The proxy authenticates; Marten accepts the user named in `AUTH_PROXY_HEADER` only on requests whose direct peer is in `TRUSTED_PROXIES`, and rejects every other request with 403. Still a single account: any authenticated user is the owner. CSRF protection stays on. Startup fails if `TRUSTED_PROXIES` is empty in this mode.
+- **Client IP and scheme**: `X-Forwarded-For` / `X-Forwarded-Proto` are honoured only from `TRUSTED_PROXIES`; otherwise the direct peer address is used (rate limiting, logs, `LoginFailed`).
+- **Container**: the app process never runs as root. The image's entrypoint starts as root only to align the app user with `PUID`/`PGID` and to fix ownership of `/data`, then drops privileges before starting the app. When the container is started with an explicit non-root `user:`, the entrypoint skips this step. No `privileged`, no Docker socket; only `/scripts`, `/config`, `/data` mounted.
 - **SSH to host**: dedicated host user (e.g. `runner`) and a key used only by the app. Recommended `authorized_keys` options: `from="<docker network>",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding`. Root only for specific scripts via `sudoers`. Host key pinned.
 - **Secrets**: stored in `secrets.env`, injected only when listed in the manifest, masked in logs and events.
 - **Script checks** (M2): `shellcheck` for `.sh`, `ruff` for `.py`, results shown in the editor; informational, not blocking.
@@ -245,3 +260,38 @@ The UI is available in English (`en`) and Polish (`pl`) from v0.1. English is th
 - **Not translated**: events and their message templates, the app's own logs, script output, HTTP API (webhook) responses and error messages, and the content of `script.yaml` files (names, descriptions, parameter labels and help are shown as written).
 - Catalogs are compiled (`.mo`) during the image build and are not committed.
 - The HTML `lang` attribute matches the active language.
+
+## 11. Integration points
+
+Marten should fit into existing self-hosted setups instead of assuming one tool. Each integration point below is either implemented (with its milestone) or planned; for planned ones the spec fixes the constraints that keep them possible without writing code in advance (ADR 0008).
+
+| Area | Now | Planned (backlog after v1.0) |
+| --- | --- | --- |
+| Central logging | event sinks, `seq` (§5) | `otlp` (OpenTelemetry), `json-stdout` |
+| Notifications | Apprise URLs in `NOTIFY_URLS` (M2); Discord is the documented example | — (Apprise already covers 100+ services) |
+| Authentication | password (v0.1), reverse proxy header (M2) | — |
+| Reverse proxy | `BASE_PATH`, `TRUSTED_PROXIES` (v0.1) | — |
+| App secrets | env vars or `<NAME>_FILE` (v0.1) | — |
+| Script secrets | `secrets.env` (M2) | other providers: Docker secrets directory, Vault, Infisical, Bitwarden |
+| Execution targets | `local` and one SSH host named `host` (v0.1) | multiple named SSH hosts in `/config/hosts.yaml` |
+| Interpreters | `.py` → `uv run`, `.sh` → `bash` (v0.1) | optional `run.interpreter` (e.g. `node`, `deno`, any executable present in the image) |
+| Triggers | manual, cron, one-time (v0.1), webhook (M2) | MQTT / Home Assistant |
+| Metrics | — | Prometheus `/metrics`, protected by a token |
+| Database | SQLite | PostgreSQL via `DATABASE_URL` |
+| Container user | `PUID` / `PGID` (v0.1) | — |
+
+### Notifications (M2)
+
+- Sent through [Apprise](https://github.com/caronc/apprise) to every URL in `NOTIFY_URLS`, so Discord, Telegram, Slack, Gotify, ntfy, Pushover, e-mail and others work without code changes.
+- Sent when a run fails or times out, unless the manifest sets `notify: false`. Content: script name, status and duration, plus a link to the run when `PUBLIC_URL` is set (scheduled runs have no request to derive the address from).
+- Delivery never blocks the event loop and never fails a run; failures are written to the app log.
+- `NOTIFY_URLS` contains tokens and is treated as a secret.
+
+### Constraints that keep planned points open
+
+- **URLs**: templates and code never build app URLs by hand; they use `url_for` / a helper that applies `BASE_PATH`.
+- **Hosts**: the runner looks up a host configuration by name; nothing outside the SSH settings assumes there is only one host.
+- **Interpreters**: choosing the program that runs a local script is one function (extension → argv), so `run.interpreter` is a small addition. The manifest rejects unknown fields today, so adding the field later is unambiguous.
+- **Script secrets**: the runner gets secrets through a small provider interface; `secrets.env` is its first implementation.
+- **Database**: no SQLite-specific SQL outside `db/` (WAL and pragmas live in `db/`); migrations must not rely on SQLite-only features.
+- **Metrics and MQTT**: run state changes already flow through the event dispatcher (§5); a metrics endpoint or an MQTT publisher can subscribe to it.
