@@ -79,7 +79,8 @@ make fmt        # ruff format + ruff check --fix
 make check-docker / test-docker / fmt-docker   # the same inside a uv container; only Docker needed
 make migrate    # alembic upgrade head
 make migration name="add runs table"   # alembic revision --autogenerate
-make image      # build the production image
+make image      # build the production image as marten:local
+make test-image # checks in the image test stage + smoke tests of the runtime image (what CI and the server run)
 make i18n       # extract messages and update all .po catalogs
 make i18n-compile   # compile .po catalogs to .mo
 make i18n-add lang=de   # start a catalog for a new language

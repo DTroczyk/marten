@@ -1,0 +1,20 @@
+# Keep the build context small and free of local state and secrets.
+.git
+.github
+.venv
+.uv-cache
+.mypy_cache
+.ruff_cache
+.pytest_cache
+.coverage*
+coverage.xml
+htmlcov
+**/__pycache__
+docs
+data
+config
+secrets
+*.env
+compose*.yaml
+Dockerfile
+.dockerignore

@@ -1,0 +1,39 @@
+# Production example. Copy it next to your data, adjust the values and run `docker compose up -d`.
+# Images are published from v0.1.0; until then replace `image:` with `build: .`.
+services:
+  marten:
+    image: ghcr.io/dtroczyk/marten:latest
+    container_name: marten
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      TZ: Europe/Warsaw
+      # Owner of ./data on the host; the app runs with these ids, never as root.
+      PUID: "1000"
+      PGID: "1000"
+      # Secrets come from files (Docker secrets); they must be readable by PUID.
+      APP_PASSWORD_HASH_FILE: /run/secrets/marten_password_hash
+      APP_SECRET_KEY_FILE: /run/secrets/marten_secret_key
+      # Optional central logging:
+      # EVENT_SINKS: seq
+      # SEQ_URL: http://seq:5341
+      # Optional, when served under a subpath by a reverse proxy:
+      # BASE_PATH: /marten
+      # TRUSTED_PROXIES: 172.16.0.0/12
+      # Host scripts over SSH (key and known_hosts in ./config/ssh/):
+      # SSH_HOST: host.docker.internal
+      # SSH_USER: runner
+    secrets:
+      - marten_password_hash
+      - marten_secret_key
+    volumes:
+      - ./scripts:/scripts   # script folders, each with a script.yaml
+      - ./config:/config     # secrets.env, ssh/id_ed25519, ssh/known_hosts
+      - ./data:/data         # database, run logs and outputs, uv cache
+
+secrets:
+  marten_password_hash:
+    file: ./secrets/password_hash   # output of `python -m marten hash-password`
+  marten_secret_key:
+    file: ./secrets/secret_key      # e.g. `openssl rand -hex 32`
