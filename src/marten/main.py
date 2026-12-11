@@ -13,8 +13,10 @@ from marten.auth.sessions import SessionManager
 from marten.config import Settings, load_settings
 from marten.db.engine import create_engine, create_sessionmaker, database_url
 from marten.db.migrate import upgrade_database
+from marten.events.lifecycle import running_events
 from marten.manifest import ManifestRegistry
 from marten.web import health, home, login
+from marten.web.errors import UnhandledErrorMiddleware
 from marten.web.rendering import STATIC_DIR, create_templates
 from marten.web.security import (
     AuthenticationRequired,
@@ -41,7 +43,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.db_engine = engine
     app.state.db_sessionmaker = create_sessionmaker(engine)
     try:
-        async with manifest_registry(app):
+        async with running_events(settings) as events, manifest_registry(app):
+            app.state.events = events
             yield
     finally:
         await engine.dispose()
@@ -77,6 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.templates = create_templates()
     app.add_exception_handler(AuthenticationRequired, handle_authentication_required)
     app.add_exception_handler(InvalidCsrfToken, login.handle_invalid_csrf_token)
+    app.add_middleware(UnhandledErrorMiddleware)
 
     prefix = settings.base_path
     app.include_router(health.router, prefix=prefix)

@@ -176,7 +176,7 @@ Common properties on every event: `Application`, `Script`, `RunId`, `Trigger`, `
 
 A shared dispatcher sits between the app and the sinks, so every sink behaves the same:
 
-- Secret values are masked before events are built; sinks never see unmasked values.
+- Secret values are masked before events are built; sinks never see unmasked values. Values shorter than 4 characters are not masked (they would garble ordinary text); a warning names the secret, never its value.
 - Events are delivered to each sink in batches every 1–2 s.
 - Each sink has its own bounded in-memory buffer (oldest dropped first, with a dropped-event counter written to the app log) and retries while its target is unavailable. One slow or failing sink does not delay the others.
 - Sink problems never fail a run and never block the event loop.
