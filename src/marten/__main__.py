@@ -46,6 +46,8 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _serve(args: argparse.Namespace, settings: Settings) -> int:
+    # uvicorn would rewrite the client address and scheme from X-Forwarded-* of peers in its
+    # own FORWARDED_ALLOW_IPS (127.0.0.1 by default); Marten applies TRUSTED_PROXIES itself.
     logger.info("Starting Marten on %s:%d%s", args.host, args.port, settings.base_path or "/")
     if args.reload:
         uvicorn.run(
@@ -55,9 +57,16 @@ def _serve(args: argparse.Namespace, settings: Settings) -> int:
             port=args.port,
             reload=True,
             log_config=None,
+            proxy_headers=False,
         )
     else:
-        uvicorn.run(create_app(settings), host=args.host, port=args.port, log_config=None)
+        uvicorn.run(
+            create_app(settings),
+            host=args.host,
+            port=args.port,
+            log_config=None,
+            proxy_headers=False,
+        )
     return 0
 
 

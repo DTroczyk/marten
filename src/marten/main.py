@@ -18,6 +18,7 @@ from marten.web import health, home, login
 from marten.web.rendering import STATIC_DIR, create_templates
 from marten.web.security import (
     AuthenticationRequired,
+    InvalidCsrfToken,
     handle_authentication_required,
     require_authentication,
     require_csrf_token,
@@ -71,8 +72,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.manifests = ManifestRegistry(settings.scripts_dir, settings.host_names)
     app.state.sessions = sessions
     app.state.authenticator = authenticator
+    # Login attempts are checked one at a time (rate limit consistency, argon2 memory).
+    app.state.login_lock = asyncio.Lock()
     app.state.templates = create_templates()
     app.add_exception_handler(AuthenticationRequired, handle_authentication_required)
+    app.add_exception_handler(InvalidCsrfToken, login.handle_invalid_csrf_token)
 
     prefix = settings.base_path
     app.include_router(health.router, prefix=prefix)

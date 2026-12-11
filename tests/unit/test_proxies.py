@@ -96,3 +96,21 @@ def test_request_helpers_read_the_connection() -> None:
     assert request_scheme(request, PROXIES) == "https"
     assert client_ip(request, []) == "10.0.0.1"
     assert request_scheme(request, []) == "http"
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ("198.51.100.7:5555", "198.51.100.7"),
+        ("[2001:db8::1]:443", "2001:db8::1"),
+        ("[2001:db8::1]", "2001:db8::1"),
+        ("2001:db8::1", "2001:db8::1"),
+    ],
+)
+def test_ports_on_forwarded_entries_are_ignored(entry: str, expected: str) -> None:
+    assert resolve_client_ip("10.0.0.1", [f"{entry}, 10.0.0.2:8080"], PROXIES) == expected
+
+
+@pytest.mark.parametrize("entry", ["[2001:db8::1]junk", "198.51.100.7:http", "[]:80"])
+def test_malformed_port_syntax_stops_the_walk(entry: str) -> None:
+    assert resolve_client_ip("10.0.0.1", [entry], PROXIES) == "10.0.0.1"

@@ -65,9 +65,26 @@ def test_short_secret_key_is_rejected(env: pytest.MonkeyPatch) -> None:
     assert problems(env) == ["APP_SECRET_KEY: must be at least 32 characters long"]
 
 
-def test_password_hash_must_be_argon2(env: pytest.MonkeyPatch) -> None:
-    env.setenv("APP_PASSWORD_HASH", "plain-password")
-    assert problems(env) == ["APP_PASSWORD_HASH: must be an argon2 hash (starts with $argon2)"]
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "plain-password",
+        "$argon2id",
+        "$argon2xx$foo",
+        "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ",
+        "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$",
+        "$argon2id$v=19$m=65536,t=3$c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+        "$argon2id$v=19$m=lots,t=3,p=4$c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+        "$argon2id$v=19$m=65536,t=3,p=4$c2E$aGFzaGhhc2hoYXNoaGFzaA",
+    ],
+)
+def test_password_hash_must_be_a_complete_argon2_hash(env: pytest.MonkeyPatch, raw: str) -> None:
+    env.setenv("APP_PASSWORD_HASH", raw)
+    [problem] = problems(env)
+    assert (
+        problem == "APP_PASSWORD_HASH: must be a complete argon2 hash as printed by hash-password"
+    )
+    assert raw not in problem
 
 
 def test_password_hash_required_in_password_mode(env: pytest.MonkeyPatch) -> None:

@@ -21,6 +21,7 @@ CSRF_HEADER = "X-CSRF-Token"
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _FORM_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 _PUBLIC_ATTRIBUTE = "__marten_public__"
+CSRF_ERROR_DETAIL = "CSRF token missing or invalid"
 
 
 def public[EndpointT: Callable[..., Any]](endpoint: EndpointT) -> EndpointT:
@@ -78,16 +79,30 @@ async def _submitted_csrf_token(request: Request) -> str | None:
     return value if isinstance(value, str) else None
 
 
+class InvalidCsrfToken(HTTPException):
+    """A state-changing request without the expected CSRF token (403)."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=403, detail=CSRF_ERROR_DETAIL)
+
+
 async def require_csrf_token(request: Request) -> None:
-    """App dependency: state-changing requests must send the session's CSRF token (else 403)."""
+    """App dependency: state-changing requests must send the expected CSRF token (else 403).
+
+    Protected routes expect the token of the signed-in session; public routes (the login
+    form) the token of the login form cookie.
+    """
     if request.method not in UNSAFE_METHODS:
         return
     sessions: SessionManager = request.app.state.sessions
-    session = sessions.load(request)
+    if is_public_route(request.scope.get("route")):
+        expected = sessions.load_login_form(request)
+    else:
+        expected = sessions.load(request)
     submitted = await _submitted_csrf_token(request)
     if (
-        session is None
+        expected is None
         or not submitted
-        or not hmac.compare_digest(submitted.encode(), session.csrf_token.encode())
+        or not hmac.compare_digest(submitted.encode(), expected.csrf_token.encode())
     ):
-        raise HTTPException(status_code=403, detail="CSRF token missing or invalid")
+        raise InvalidCsrfToken

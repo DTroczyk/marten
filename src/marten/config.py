@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from argon2 import extract_parameters
+from argon2.exceptions import InvalidHashError
 from pydantic import (
     AnyHttpUrl,
     Field,
@@ -37,6 +39,9 @@ KNOWN_EVENT_SINKS = ("seq",)
 """Event sink names accepted in ``EVENT_SINKS``; replaced by the sink registry in M1-10."""
 
 MIN_SECRET_KEY_LENGTH = 32
+MIN_SALT_BYTES = 8
+MIN_HASH_BYTES = 4
+"""Smallest salt and hash the argon2 specification allows."""
 
 SSH_HOST_NAME = "host"
 """Name of the host defined by the ``SSH_*`` settings, used as ``run.target`` in manifests."""
@@ -82,6 +87,15 @@ class _SecretFilesSource(PydanticBaseSettingsSource):
         if problems:
             raise ConfigurationError(problems)
         return values
+
+
+def _is_argon2_hash(value: str) -> bool:
+    """Whether ``value`` is a well-formed argon2 hash, so a typo cannot lock the owner out."""
+    try:
+        parameters = extract_parameters(value)
+    except InvalidHashError:
+        return False
+    return parameters.salt_len >= MIN_SALT_BYTES and parameters.hash_len >= MIN_HASH_BYTES
 
 
 def _split_list(value: object) -> object:
@@ -148,8 +162,8 @@ class Settings(BaseSettings):
     @field_validator("app_password_hash")
     @classmethod
     def _check_password_hash(cls, value: SecretStr | None) -> SecretStr | None:
-        if value is not None and not value.get_secret_value().startswith("$argon2"):
-            msg = "must be an argon2 hash (starts with $argon2)"
+        if value is not None and not _is_argon2_hash(value.get_secret_value()):
+            msg = "must be a complete argon2 hash as printed by hash-password"
             raise ValueError(msg)
         return value
 

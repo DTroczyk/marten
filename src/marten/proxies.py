@@ -4,6 +4,7 @@
 ``TRUSTED_PROXIES``; from any other peer they are ignored, so clients cannot spoof them.
 """
 
+import re
 from collections.abc import Sequence
 from ipaddress import IPv4Address, IPv6Address, ip_address
 
@@ -15,6 +16,8 @@ UNKNOWN_CLIENT = "unknown"
 """Client address used when the server did not report a usable peer address."""
 
 _FORWARDED_SCHEMES = frozenset({"http", "https"})
+_BRACKETED_RE = re.compile(r"\[([^\]]+)\](?::\d{1,5})?", re.ASCII)
+_IPV4_WITH_PORT_RE = re.compile(r"([\d.]+):\d{1,5}", re.ASCII)
 
 
 def _parse_ip(value: str) -> IPv4Address | IPv6Address | None:
@@ -22,6 +25,13 @@ def _parse_ip(value: str) -> IPv4Address | IPv6Address | None:
         return ip_address(value.strip())
     except ValueError:
         return None
+
+
+def _parse_forwarded_ip(entry: str) -> IPv4Address | IPv6Address | None:
+    """Parse an ``X-Forwarded-For`` entry, which some proxies send with a port."""
+    value = entry.strip()
+    match = _BRACKETED_RE.fullmatch(value) or _IPV4_WITH_PORT_RE.fullmatch(value)
+    return _parse_ip(match.group(1) if match else value)
 
 
 def is_trusted_proxy(address: str | None, trusted: Sequence[IPNetwork]) -> bool:
@@ -38,8 +48,9 @@ def resolve_client_ip(
     """Return the client IP for a request from ``peer`` with the given forwarded-for headers.
 
     When the peer is a trusted proxy, the ``X-Forwarded-For`` chain is walked from the right,
-    skipping trusted proxies; the first untrusted address is the client. A malformed entry
-    stops the walk at the last trusted hop, which is the address that reported it.
+    skipping trusted proxies; the first untrusted address is the client. Ports on entries
+    (``1.2.3.4:5555``, ``[2001:db8::1]:443``) are ignored. A malformed entry stops the walk
+    at the last trusted hop, which is the address that reported it.
     """
     peer_ip = _parse_ip(peer) if peer else None
     if peer_ip is None:
@@ -49,7 +60,7 @@ def resolve_client_ip(
     hops = [hop for header in forwarded_for for hop in header.split(",") if hop.strip()]
     client = peer_ip
     for hop in reversed(hops):
-        hop_ip = _parse_ip(hop)
+        hop_ip = _parse_forwarded_ip(hop)
         if hop_ip is None:
             break
         client = hop_ip

@@ -27,7 +27,12 @@ def test_serve_runs_uvicorn_with_the_app(env: pytest.MonkeyPatch) -> None:
     assert cli.main(["serve", "--port", "9000"]) == 0
     [(app, kwargs)] = calls
     assert app.state.settings.app_secret_key is not None
-    assert kwargs == {"host": "0.0.0.0", "port": 9000, "log_config": None}  # noqa: S104
+    assert kwargs == {
+        "host": "0.0.0.0",  # noqa: S104
+        "port": 9000,
+        "log_config": None,
+        "proxy_headers": False,
+    }
 
 
 def test_reload_uses_the_factory_import_string(env: pytest.MonkeyPatch) -> None:
@@ -38,6 +43,8 @@ def test_reload_uses_the_factory_import_string(env: pytest.MonkeyPatch) -> None:
     assert app == "marten.main:create_app"
     assert kwargs["factory"] is True
     assert kwargs["reload"] is True
+    # TRUSTED_PROXIES is applied by Marten; uvicorn must not rewrite the client first.
+    assert kwargs["proxy_headers"] is False
 
 
 class _FakeResponse:
