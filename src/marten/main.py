@@ -1,10 +1,31 @@
 """FastAPI application factory."""
 
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
 from marten import __version__
 from marten.config import Settings, load_settings
+from marten.db.engine import create_engine, create_sessionmaker, database_url
+from marten.db.migrate import upgrade_database
 from marten.web import health
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Upgrade the database and open it at startup; close it at shutdown."""
+    settings: Settings = app.state.settings
+    # Alembic is blocking and runs its own event loop, so it gets a worker thread.
+    await asyncio.to_thread(upgrade_database, settings.data_dir)
+    engine = create_engine(database_url(settings.data_dir))
+    app.state.db_engine = engine
+    app.state.db_sessionmaker = create_sessionmaker(engine)
+    try:
+        yield
+    finally:
+        await engine.dispose()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -16,7 +37,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings if settings is not None else load_settings()
     # Interactive API docs would be unauthenticated routes, so they are disabled.
     app = FastAPI(
-        title="Marten", version=__version__, docs_url=None, redoc_url=None, openapi_url=None
+        title="Marten",
+        version=__version__,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
     )
     app.state.settings = settings
     app.include_router(health.router, prefix=settings.base_path)
