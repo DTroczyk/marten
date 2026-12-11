@@ -4,14 +4,24 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from marten import __version__
+from marten.auth.authenticator import create_authenticator
+from marten.auth.sessions import SessionManager
 from marten.config import Settings, load_settings
 from marten.db.engine import create_engine, create_sessionmaker, database_url
 from marten.db.migrate import upgrade_database
 from marten.manifest import ManifestRegistry
-from marten.web import health
+from marten.web import health, home, login
+from marten.web.rendering import STATIC_DIR, create_templates
+from marten.web.security import (
+    AuthenticationRequired,
+    handle_authentication_required,
+    require_authentication,
+    require_csrf_token,
+)
 
 
 def manifest_registry(app: FastAPI) -> ManifestRegistry:
@@ -40,9 +50,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the app; routes are served under ``BASE_PATH``.
 
     Without ``settings`` they are loaded from the environment, which is how
-    ``uvicorn --factory`` and the reloader call it.
+    ``uvicorn --factory`` and the reloader call it. Every route requires authentication
+    unless marked public, and every state-changing request needs a CSRF token.
+    Raises :class:`~marten.config.ConfigurationError` for an unsupported ``AUTH_MODE``.
     """
     settings = settings if settings is not None else load_settings()
+    sessions = SessionManager(settings)
+    authenticator = create_authenticator(settings, sessions)
     # Interactive API docs would be unauthenticated routes, so they are disabled.
     app = FastAPI(
         title="Marten",
@@ -51,8 +65,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
         openapi_url=None,
         lifespan=lifespan,
+        dependencies=[Depends(require_authentication), Depends(require_csrf_token)],
     )
     app.state.settings = settings
     app.state.manifests = ManifestRegistry(settings.scripts_dir, settings.host_names)
-    app.include_router(health.router, prefix=settings.base_path)
+    app.state.sessions = sessions
+    app.state.authenticator = authenticator
+    app.state.templates = create_templates()
+    app.add_exception_handler(AuthenticationRequired, handle_authentication_required)
+
+    prefix = settings.base_path
+    app.include_router(health.router, prefix=prefix)
+    app.include_router(login.router, prefix=prefix)
+    app.include_router(home.router, prefix=prefix)
+    app.mount(f"{prefix}/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

@@ -1,9 +1,11 @@
 """Tests for the command line entry point."""
 
+import io
 import urllib.error
 from typing import Any
 
 import pytest
+from argon2 import PasswordHasher
 
 from marten import __main__ as cli
 
@@ -71,3 +73,62 @@ def test_healthcheck_fails_when_server_is_down(
     env.setattr("urllib.request.urlopen", refuse)
     assert cli.main(["healthcheck", "--port", "9"]) == cli.EXIT_UNHEALTHY
     assert "unhealthy" in capsys.readouterr().err
+
+
+def test_hash_password_prompts_twice_and_prints_only_the_hash(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("APP_SECRET_KEY", "APP_PASSWORD_HASH"):
+        monkeypatch.delenv(name, raising=False)
+    prompts: list[str] = []
+
+    def fake_getpass(prompt: str) -> str:
+        prompts.append(prompt)
+        return "s3cret"
+
+    monkeypatch.setattr("getpass.getpass", fake_getpass)
+    assert cli.main(["hash-password"]) == 0
+    output = capsys.readouterr()
+    password_hash = output.out.strip()
+    assert len(prompts) == 2
+    assert password_hash.startswith("$argon2id$")
+    assert "\n" not in password_hash
+    assert PasswordHasher().verify(password_hash, "s3cret")
+    assert "s3cret" not in output.out + output.err
+
+
+def test_hash_password_rejects_mismatched_prompts(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answers = iter(["first", "second"])
+    monkeypatch.setattr("getpass.getpass", lambda prompt: next(answers))
+    assert cli.main(["hash-password"]) == cli.EXIT_INVALID_INPUT
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "do not match" in output.err
+
+
+def test_hash_password_reads_one_line_from_stdin(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO("pass word\r\nignored\n"))
+    assert cli.main(["hash-password", "--stdin"]) == 0
+    assert PasswordHasher().verify(capsys.readouterr().out.strip(), "pass word")
+
+
+def test_hash_password_rejects_empty_password(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO("\n"))
+    assert cli.main(["hash-password", "--stdin"]) == cli.EXIT_INVALID_INPUT
+    assert "must not be empty" in capsys.readouterr().err
+
+
+def test_serve_reports_unsupported_auth_mode(
+    env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.setenv("AUTH_MODE", "proxy")
+    env.setenv("TRUSTED_PROXIES", "10.0.0.1")
+    env.setattr("uvicorn.run", lambda app, **kwargs: None)
+    assert cli.main(["serve"]) == cli.EXIT_CONFIGURATION_ERROR
+    assert "AUTH_MODE: proxy is not implemented yet" in capsys.readouterr().err

@@ -197,7 +197,7 @@ At startup, an unknown name in `EVENT_SINKS` or a listed sink with missing requi
 | Variable | Required | Notes |
 | --- | --- | --- |
 | `AUTH_MODE` | no | `password` (default) or `proxy` (§7, M2) |
-| `APP_PASSWORD_HASH` | in `password` mode | argon2 hash; a CLI command generates it |
+| `APP_PASSWORD_HASH` | in `password` mode | argon2 hash; generate it with `python -m marten hash-password` (prompts twice; `--stdin` reads one line from standard input) |
 | `APP_SECRET_KEY` | yes | session and CSRF signing; at least 32 characters |
 | `AUTH_PROXY_HEADER` | no | `proxy` mode: header carrying the authenticated user, default `Remote-User` |
 | `AUTH_PROXY_LOGOUT_URL` | no | `proxy` mode: where the Logout link points (the proxy's logout) |
@@ -214,6 +214,7 @@ At startup, an unknown name in `EVENT_SINKS` or a listed sink with missing requi
 | `SSH_KEY_PATH`, `SSH_KNOWN_HOSTS_PATH` | no | defaults under `/config/ssh/` |
 | `NOTIFY_URLS` | no | M2: comma-separated [Apprise](https://github.com/caronc/apprise) URLs, e.g. `discord://<webhook_id>/<webhook_token>`; notifications disabled when empty |
 | `SESSION_MAX_AGE` | no | duration such as `12h` or `7d`; default `7d` |
+| `SESSION_COOKIE_SECURE` | no | `auto` (default), `true` or `false`: whether the session cookie gets the `Secure` attribute. `auto` sets it when the request arrived over HTTPS, judged by the request scheme or by `X-Forwarded-Proto` from a peer in `TRUSTED_PROXIES` |
 | `PUID`, `PGID` | no | image only: user and group id the app runs as, default `1000` (§7) |
 
 **Secrets from files.** Every secret setting (`APP_PASSWORD_HASH`, `APP_SECRET_KEY`, `SEQ_API_KEY`, `NOTIFY_URLS`) can instead be given as `<NAME>_FILE` with the path of a file holding the value, e.g. `APP_SECRET_KEY_FILE=/run/secrets/marten_secret_key` (Docker/Compose secrets). Setting both `<NAME>` and `<NAME>_FILE` is a startup error. Secret settings are never logged or shown.
@@ -222,7 +223,7 @@ At startup, an unknown name in `EVENT_SINKS` or a listed sink with missing requi
 
 The panel executes arbitrary code by design. It is protected by access control, not by inspecting scripts. The README states clearly: LAN or VPN only, never exposed directly to the internet.
 
-- **Login** (`AUTH_MODE=password`): one account, argon2 hash, signed session cookie (`HttpOnly`, `SameSite=Strict`, `Secure` when behind HTTPS, `Path` = `BASE_PATH`), CSRF tokens on all state-changing requests, rate limit (5 failures per 15 minutes per client IP), logout.
+- **Login** (`AUTH_MODE=password`): one account, argon2 hash, signed session cookie (`HttpOnly`, `SameSite=Strict`, `Secure` over HTTPS or as set by `SESSION_COOKIE_SECURE`, `Path` = `BASE_PATH`, expires after `SESSION_MAX_AGE`), CSRF tokens on all state-changing requests (form field `csrf_token` or header `X-CSRF-Token` for htmx), rate limit (5 failures per 15 minutes per client IP; a successful login does not reset the count), logout. Every route requires authentication except `/login`, `/health` and static assets.
 - **Reverse proxy authentication** (`AUTH_MODE=proxy`, M2): for setups behind Authelia, Authentik, oauth2-proxy and similar. The proxy authenticates; Marten accepts the user named in `AUTH_PROXY_HEADER` only on requests whose direct peer is in `TRUSTED_PROXIES`, and rejects every other request with 403. Still a single account: any authenticated user is the owner. CSRF protection stays on. Startup fails if `TRUSTED_PROXIES` is empty in this mode.
 - **Client IP and scheme**: `X-Forwarded-For` / `X-Forwarded-Proto` are honoured only from `TRUSTED_PROXIES`; otherwise the direct peer address is used (rate limiting, logs, `LoginFailed`).
 - **Container**: the app process never runs as root. The image's entrypoint starts as root only to align the app user with `PUID`/`PGID` and to fix ownership of `/data`, then drops privileges before starting the app. When the container is started with an explicit non-root `user:`, the entrypoint skips this step. No `privileged`, no Docker socket; only `/scripts`, `/config`, `/data` mounted.

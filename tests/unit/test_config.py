@@ -194,3 +194,22 @@ def test_secrets_never_appear_in_repr_or_errors(env: pytest.MonkeyPatch) -> None
     with pytest.raises(ConfigurationError) as info:
         load_settings()
     assert "too-short-secret" not in str(info.value)
+
+
+def test_session_cookie_secure_defaults_to_auto(env: pytest.MonkeyPatch) -> None:
+    assert load_settings().session_cookie_secure == "auto"
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("TRUE", "true"), (" false ", "false")])
+def test_session_cookie_secure_is_normalised(
+    env: pytest.MonkeyPatch, raw: str, expected: str
+) -> None:
+    env.setenv("SESSION_COOKIE_SECURE", raw)
+    assert load_settings().session_cookie_secure == expected
+
+
+def test_invalid_session_cookie_secure_is_rejected(env: pytest.MonkeyPatch) -> None:
+    env.setenv("SESSION_COOKIE_SECURE", "yes")
+    [problem] = problems(env)
+    assert problem.startswith("SESSION_COOKIE_SECURE: ")
+    assert "'auto'" in problem

@@ -131,6 +131,7 @@ class Settings(BaseSettings):
 
     notify_urls: SecretStr | None = None
     session_max_age: timedelta = timedelta(days=7)
+    session_cookie_secure: Literal["auto", "true", "false"] = "auto"
 
     @classmethod
     def settings_customise_sources(
@@ -231,6 +232,11 @@ class Settings(BaseSettings):
     @classmethod
     def _parse_session_max_age(cls, value: object) -> object:
         return parse_duration(value) if isinstance(value, str) else value
+
+    @field_validator("session_cookie_secure", mode="before")
+    @classmethod
+    def _normalise_cookie_secure(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def _check_combinations(self) -> "Settings":

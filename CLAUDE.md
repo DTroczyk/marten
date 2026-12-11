@@ -28,7 +28,8 @@ The UI itself is multilingual (spec §10): UI strings are written in English in 
 | --- | --- |
 | Language | Python 3.12+ |
 | Packaging | uv (`pyproject.toml` + `uv.lock`) |
-| Web | FastAPI, Jinja2 templates, htmx, minimal CSS (Pico.css), no JS build step |
+| Web | FastAPI (python-multipart for forms), Jinja2 templates, htmx, minimal CSS (Pico.css, vendored), no JS build step |
+| Auth | argon2-cffi (password hashes), itsdangerous (signed session cookies) |
 | Live logs | Server-Sent Events |
 | i18n | gettext catalogs via Babel, Jinja2 i18n extension |
 | Database | SQLite via SQLAlchemy 2.0 (async, aiosqlite) + Alembic |
