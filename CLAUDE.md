@@ -70,9 +70,10 @@ Keep modules aligned with the `area:` labels. A module must not import from `web
 
 ```
 make dev        # docker compose -f compose.dev.yaml up (app with reload + local Seq)
-make check      # ruff check, ruff format --check, mypy, pytest
+make check      # ruff check, ruff format --check, mypy, pytest (steps in tools/check.sh)
 make test       # pytest only
 make fmt        # ruff format + ruff check --fix
+make check-docker / test-docker / fmt-docker   # the same inside a uv container; only Docker needed
 make migrate    # alembic upgrade head
 make migration name="add runs table"   # alembic revision --autogenerate
 make image      # build the production image
@@ -82,6 +83,8 @@ make i18n-add lang=de   # start a catalog for a new language
 ```
 
 Run `make check` before declaring any task done. If it fails, fix it; do not hand over red work.
+
+The maintainer's workstation is Windows without Python or uv: run checks with `make check-docker` (through WSL, which has make and Docker). pre-commit hooks are configured in `.pre-commit-config.yaml` but not installed locally; CI runs the same checks.
 
 ## Workflow for every issue
 
