@@ -59,9 +59,10 @@ src/marten/
   logs/           # run log files, retention, SSE streaming
   events/         # run and app events, dispatcher (masking, batching, buffering)
     sinks/        # one module per event sink: seq.py, ...
-  db/             # SQLAlchemy models, session
+  db/             # SQLAlchemy models, engine and session
+    migrations/   # Alembic environment and revisions (shipped in the package, run at startup)
   gitstore/       # auto-commit and history of the scripts folder (M2)
-migrations/       # Alembic
+alembic.ini       # config for the alembic command (make migrate / make migration)
 tests/unit/  tests/integration/  tests/e2e/
 examples/scripts/
 docs/
@@ -77,7 +78,7 @@ make check      # ruff check, ruff format --check, mypy, pytest (steps in tools/
 make test       # pytest only
 make fmt        # ruff format + ruff check --fix
 make check-docker / test-docker / fmt-docker   # the same inside a uv container; only Docker needed
-make migrate    # alembic upgrade head
+make migrate    # alembic upgrade head on DATA_DIR (the app also migrates at startup)
 make migration name="add runs table"   # alembic revision --autogenerate
 make image      # build the production image as marten:local
 make test-image # checks in the image test stage + smoke tests of the runtime image (what CI and the server run)
@@ -140,7 +141,7 @@ This application executes arbitrary code by design. Treat every change as securi
 
 ## Database
 
-- All schema changes via Alembic migrations. Never edit a migration that has been merged; add a new one.
+- All schema changes via Alembic migrations in `src/marten/db/migrations/versions/`; the app upgrades the database at startup. Never edit a migration that has been merged; add a new one.
 - Store timestamps in UTC; convert to the configured timezone only for display and cron evaluation.
 - No SQLite-specific SQL outside `db/`; keep migrations portable so PostgreSQL stays possible (spec §11).
 

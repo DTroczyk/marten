@@ -16,8 +16,11 @@ classifiers = [
     "Topic :: System :: Systems Administration",
 ]
 dependencies = [
+    "aiosqlite>=0.22.1",
+    "alembic>=1.20.1",
     "fastapi>=0.167.0",
     "pydantic-settings>=2.16.4",
+    "sqlalchemy[asyncio]>=2.1.10",
     "uvicorn>=0.56.0",
 ]
 
@@ -72,6 +75,8 @@ filterwarnings = ["error"]
 [tool.coverage.run]
 source = ["marten"]
 branch = true
+# SQLAlchemy runs async database calls in greenlets; measure code that runs there too.
+concurrency = ["thread", "greenlet"]
 
 [tool.coverage.report]
 show_missing = true

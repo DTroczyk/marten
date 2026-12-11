@@ -8,7 +8,7 @@ DOCKER_RUN = docker run --rm --user "$$(id -u):$$(id -g)" \
 	-e HOME=/tmp -e UV_CACHE_DIR=/repo/.uv-cache -e UV_PROJECT_ENVIRONMENT=/tmp/venv -e UV_LINK_MODE=copy \
 	-v "$(CURDIR):/repo" -w /repo $(UV_IMAGE)
 
-.PHONY: help check test fmt check-docker test-docker fmt-docker
+.PHONY: help check test fmt migrate migration check-docker test-docker fmt-docker
 
 help: ## List available targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -22,6 +22,12 @@ test: ## Run tests only (needs uv)
 fmt: ## Format code and apply safe lint fixes (needs uv)
 	uv run ruff format .
 	uv run ruff check --fix .
+
+migrate: ## Upgrade the database in DATA_DIR to the latest revision (needs uv)
+	uv run alembic upgrade head
+
+migration: ## Generate a migration from model changes: make migration name="add x" (needs uv)
+	uv run alembic revision --autogenerate -m "$(name)"
 
 check-docker: ## Same as check, inside a uv container (needs Docker only)
 	$(DOCKER_RUN) sh tools/check.sh
