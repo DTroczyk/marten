@@ -36,7 +36,7 @@ WRONG_PASSWORD = "wrong"  # noqa: S105  # test-only password
 # Cheap parameters keep the tests fast; verification reads them from the hash.
 PASSWORD_HASH = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1).hash(PASSWORD)
 PEER = "203.0.113.5"
-PUBLIC_PATHS = {"/login", "/health"}
+PUBLIC_PATHS = {"/login", "/language", "/health"}
 
 _CSRF_FIELD_RE = re.compile(r'name="csrf_token" value="([^"]+)"')
 
@@ -208,7 +208,8 @@ async def test_login_form_carries_next(auth_env: pytest.MonkeyPatch) -> None:
         page = await client.get("/login", params={"next": "/runs"})
         unsafe = await client.get("/login", params={"next": "https://evil.example"})
     assert 'name="next" value="/runs"' in page.text
-    assert 'name="next"' not in unsafe.text
+    # The login form drops the unsafe value; only the language switcher's field remains.
+    assert unsafe.text.count('name="next"') == 1
 
 
 async def test_wrong_password_is_rejected_recorded_and_logged(

@@ -14,7 +14,8 @@ from marten.config import Settings, load_settings
 from marten.db.engine import create_engine, create_sessionmaker, database_url
 from marten.db.migrate import upgrade_database
 from marten.manifest import ManifestRegistry
-from marten.web import health, home, login
+from marten.web import health, home, language, login
+from marten.web.i18n import I18n
 from marten.web.rendering import STATIC_DIR, create_templates
 from marten.web.security import (
     AuthenticationRequired,
@@ -53,7 +54,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     Without ``settings`` they are loaded from the environment, which is how
     ``uvicorn --factory`` and the reloader call it. Every route requires authentication
     unless marked public, and every state-changing request needs a CSRF token.
-    Raises :class:`~marten.config.ConfigurationError` for an unsupported ``AUTH_MODE``.
+    Raises :class:`~marten.config.ConfigurationError` for an unsupported ``AUTH_MODE`` or a
+    ``DEFAULT_LANGUAGE`` without a catalog, and :class:`~marten.web.i18n.CatalogError` when
+    the catalogs have not been compiled.
     """
     settings = settings if settings is not None else load_settings()
     sessions = SessionManager(settings)
@@ -74,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.authenticator = authenticator
     # Login attempts are checked one at a time (rate limit consistency, argon2 memory).
     app.state.login_lock = asyncio.Lock()
+    app.state.i18n = I18n.from_settings(settings)
     app.state.templates = create_templates()
     app.add_exception_handler(AuthenticationRequired, handle_authentication_required)
     app.add_exception_handler(InvalidCsrfToken, login.handle_invalid_csrf_token)
@@ -81,6 +85,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     prefix = settings.base_path
     app.include_router(health.router, prefix=prefix)
     app.include_router(login.router, prefix=prefix)
+    app.include_router(language.router, prefix=prefix)
     app.include_router(home.router, prefix=prefix)
     app.mount(f"{prefix}/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

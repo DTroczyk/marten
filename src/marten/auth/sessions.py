@@ -38,6 +38,16 @@ class SessionData(BaseModel):
     issued_at: int
 
 
+def cookie_is_secure(connection: HTTPConnection, settings: Settings) -> bool:
+    """Whether cookies set for this request get ``Secure``, following ``SESSION_COOKIE_SECURE``.
+
+    ``auto`` follows the scheme the browser used, as seen through trusted proxies.
+    """
+    if settings.session_cookie_secure == "auto":
+        return request_scheme(connection, settings.trusted_proxies) == "https"
+    return settings.session_cookie_secure == "true"
+
+
 def new_session(subject: str | None) -> SessionData:
     """Create a session with a fresh CSRF token, for ``subject`` or anonymous."""
     return SessionData(
@@ -146,7 +156,7 @@ class SessionManager:
             self._serializer(spec).dumps(data.model_dump()),
             max_age=spec.max_age,
             path=self._path,
-            secure=self._secure(connection),
+            secure=cookie_is_secure(connection, self._settings),
             httponly=True,
             samesite="strict",
         )
@@ -156,15 +166,8 @@ class SessionManager:
         response.delete_cookie(
             spec.name,
             path=self._path,
-            secure=self._secure(connection),
+            secure=cookie_is_secure(connection, self._settings),
             httponly=True,
             samesite="strict",
         )
         setattr(connection.state, spec.state_attribute, None)
-
-    def _secure(self, connection: HTTPConnection) -> bool:
-        """Whether the cookie gets ``Secure``, following ``SESSION_COOKIE_SECURE``."""
-        mode = self._settings.session_cookie_secure
-        if mode == "auto":
-            return request_scheme(connection, self._settings.trusted_proxies) == "https"
-        return mode == "true"
