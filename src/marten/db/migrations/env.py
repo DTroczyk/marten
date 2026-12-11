@@ -30,7 +30,20 @@ def _url() -> str:
     return database_url(data_dir)
 
 
+def _disable_sqlite_foreign_keys(connection: Connection) -> None:
+    """Turn foreign keys off for this connection while migrating.
+
+    Batch mode rebuilds a table and drops the old one; with foreign keys on, SQLite deletes
+    its rows first, firing ON DELETE actions in other tables (e.g. clearing
+    ``scheduled_runs.run_id``). The pragma only works outside a transaction.
+    """
+    if connection.dialect.name == "sqlite":
+        connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        connection.commit()
+
+
 def _run_migrations(connection: Connection) -> None:
+    _disable_sqlite_foreign_keys(connection)
     # Batch mode lets later migrations alter tables on SQLite (copy and move).
     context.configure(
         connection=connection,
