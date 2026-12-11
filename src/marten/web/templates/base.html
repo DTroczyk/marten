@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="{{ localization.html_lang }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,5 +12,22 @@
   <main class="container">
     {% block content %}{% endblock %}
   </main>
+  <footer class="container">
+    <form method="post" action="{{ url_path('set_language') }}" class="language-switcher"
+          aria-labelledby="language-switcher-label">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="next" value="{{ current_path }}">
+      <span id="language-switcher-label">{{ _("Language") }}</span>
+      {% for option in language_options %}
+      {% if option.code == localization.language %}
+      <button type="button" class="secondary" lang="{{ option.html_lang }}" aria-current="true"
+              disabled>{{ option.name }}</button>
+      {% else %}
+      <button type="submit" class="secondary outline" name="language" value="{{ option.code }}"
+              lang="{{ option.html_lang }}">{{ option.name }}</button>
+      {% endif %}
+      {% endfor %}
+    </form>
+  </footer>
 </body>
 </html>

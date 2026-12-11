@@ -10,6 +10,9 @@
 coverage.xml
 htmlcov
 **/__pycache__
+# Catalogs are compiled during the build
+**/*.mo
+build
 docs
 # ...except what the tests compare against
 !docs/spec.md

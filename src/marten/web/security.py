@@ -21,6 +21,7 @@ CSRF_HEADER = "X-CSRF-Token"
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _FORM_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 _PUBLIC_ATTRIBUTE = "__marten_public__"
+_SESSION_CSRF_ATTRIBUTE = "__marten_session_csrf__"
 CSRF_ERROR_DETAIL = "CSRF token missing or invalid"
 
 
@@ -33,6 +34,19 @@ def public[EndpointT: Callable[..., Any]](endpoint: EndpointT) -> EndpointT:
 def is_public_route(route: object) -> bool:
     """Return whether ``route`` (a FastAPI route) has an endpoint marked with :func:`public`."""
     return getattr(getattr(route, "endpoint", None), _PUBLIC_ATTRIBUTE, False) is True
+
+
+def accepts_session_token[EndpointT: Callable[..., Any]](endpoint: EndpointT) -> EndpointT:
+    """Let a public endpoint also accept the CSRF token of the session; put it below ``@public``.
+
+    For forms shown both on the login page and to signed-in users (the language switcher).
+    """
+    setattr(endpoint, _SESSION_CSRF_ATTRIBUTE, True)
+    return endpoint
+
+
+def _accepts_session_token(route: object) -> bool:
+    return getattr(getattr(route, "endpoint", None), _SESSION_CSRF_ATTRIBUTE, False) is True
 
 
 class AuthenticationRequired(Exception):
@@ -90,19 +104,23 @@ async def require_csrf_token(request: Request) -> None:
     """App dependency: state-changing requests must send the expected CSRF token (else 403).
 
     Protected routes expect the token of the signed-in session; public routes (the login
-    form) the token of the login form cookie.
+    form) the token of the login form cookie. Public routes marked with
+    :func:`accepts_session_token` accept either.
     """
     if request.method not in UNSAFE_METHODS:
         return
     sessions: SessionManager = request.app.state.sessions
-    if is_public_route(request.scope.get("route")):
-        expected = sessions.load_login_form(request)
+    route = request.scope.get("route")
+    if not is_public_route(route):
+        candidates = [sessions.load(request)]
+    elif _accepts_session_token(route):
+        candidates = [sessions.load_login_form(request), sessions.load(request)]
     else:
-        expected = sessions.load(request)
+        candidates = [sessions.load_login_form(request)]
     submitted = await _submitted_csrf_token(request)
-    if (
-        expected is None
-        or not submitted
-        or not hmac.compare_digest(submitted.encode(), expected.csrf_token.encode())
+    if not submitted or not any(
+        hmac.compare_digest(submitted.encode(), expected.csrf_token.encode())
+        for expected in candidates
+        if expected is not None
     ):
         raise InvalidCsrfToken
