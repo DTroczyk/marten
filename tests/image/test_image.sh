@@ -40,7 +40,7 @@ check "explicit non-root user is kept" "2000:2000" \
     "$(run --user 2000:2000 "$IMAGE" sh -c 'echo "$(id -u):$(id -g)"')"
 
 check "PUID 0 is refused" "refused" \
-    "$(run -e PUID=0 "$IMAGE" true >/dev/null 2>&1 && echo started || echo refused)"
+    "$(run -e PUID=0 "$IMAGE" true 2>&1 | grep -q 'refusing to run the app as root' && echo refused || echo started)"
 
 check "invalid configuration exits with 2" "2" \
     "$(run "$IMAGE" >/dev/null 2>&1 && echo 0 || echo $?)"

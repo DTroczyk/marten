@@ -61,7 +61,7 @@ FROM deps AS dev
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked
-COPY docker/entrypoint.sh /usr/local/bin/docker-entrypoint
+COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/docker-entrypoint
 RUN mkdir -p /scripts /config /data && chown marten:marten /data
 ENV HOME=/home/marten UV_CACHE_DIR=/data/uv-cache
 EXPOSE 8000
@@ -79,7 +79,7 @@ LABEL org.opencontainers.image.title="Marten" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 
 COPY --from=deps /app/.venv /app/.venv
-COPY docker/entrypoint.sh /usr/local/bin/docker-entrypoint
+COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/docker-entrypoint
 
 RUN mkdir -p /scripts /config /data && chown marten:marten /data
 
