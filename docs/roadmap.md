@@ -330,11 +330,11 @@ Estimate: 1h
 Labels: type: chore, area: infra, priority: p1
 Estimate: 2h
 
-Image distribution per ADR 0009. Comes early in M1 so the maintainer can test every merged change on the server.
+Image distribution per ADR 0009. Comes early in M1 so the first pre-release (`v0.1.0-beta.1`) can be deployed on the maintainer's server as soon as it is tagged.
 
 **Acceptance criteria**
-- [ ] Every push to `main` publishes `ghcr.io/dtroczyk/marten:edge` and `:sha-<short>` after the test stage and the smoke tests pass.
-- [ ] Tags `vX.Y.Z` publish `X.Y.Z` and `X.Y` (plus `X` from 1.0); `latest` points to the newest stable release; pre-release tags publish only their exact version.
+- [ ] Version tags publish to `ghcr.io/dtroczyk/marten` after the test stage and the smoke tests pass; pushes to `main` publish nothing.
+- [ ] Pre-release tags (`vX.Y.Z-beta.N`) publish their exact version and `beta`; stable tags publish `X.Y.Z`, `X.Y` (plus `X` from 1.0) and `latest`.
 - [ ] Images carry OCI labels, provenance and an SBOM attestation; only the publish job has `packages: write`.
 - [ ] README shows how to pull the image; the package is public and linked to the repository.
 
@@ -525,7 +525,7 @@ Estimate: 2h
 Image distribution per ADR 0009: from 1.0, stable releases are also available on Docker Hub.
 
 **Acceptance criteria**
-- [ ] Non-pre-release tags from `v1.0.0` on are also pushed to Docker Hub as `X.Y.Z`, `X.Y`, `X` and `latest`; `edge` and pre-releases stay on GHCR only.
+- [ ] Non-pre-release tags from `v1.0.0` on are also pushed to Docker Hub as `X.Y.Z`, `X.Y`, `X` and `latest`; pre-releases and `beta` stay on GHCR only.
 - [ ] The Docker Hub image has the same digest, signature and SBOM as on GHCR (copied, not rebuilt).
 - [ ] Docker Hub credentials are repository secrets (access token, not password); the Docker Hub description is synced from the README.
 
