@@ -1,0 +1,21 @@
+"""Unauthenticated health endpoint used by Docker and reverse proxies."""
+
+from fastapi import APIRouter
+from pydantic import BaseModel
+
+from marten import __version__
+
+router = APIRouter()
+
+
+class Health(BaseModel):
+    """Response of ``GET /health``."""
+
+    status: str
+    version: str
+
+
+@router.get("/health", name="health")
+async def health() -> Health:
+    """Report that the app is up, with its version."""
+    return Health(status="ok", version=__version__)

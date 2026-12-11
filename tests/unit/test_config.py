@@ -1,0 +1,190 @@
+"""Tests for loading and validating settings."""
+
+from datetime import timedelta
+from ipaddress import ip_network
+from pathlib import Path
+
+import pytest
+
+from marten.config import ConfigurationError, load_settings
+from tests.conftest import VALID_HASH, VALID_KEY
+
+
+def problems(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    with pytest.raises(ConfigurationError) as info:
+        load_settings()
+    return info.value.problems
+
+
+def test_defaults(env: pytest.MonkeyPatch) -> None:
+    settings = load_settings()
+    assert settings.auth_mode == "password"
+    assert settings.base_path == ""
+    assert settings.tz == "UTC"
+    assert settings.default_language == "en"
+    assert settings.scripts_dir == Path("/scripts")
+    assert settings.data_dir == Path("/data")
+    assert settings.config_dir == Path("/config")
+    assert settings.keep_runs_default == 3
+    assert settings.event_sinks == []
+    assert settings.trusted_proxies == []
+    assert settings.ssh_port == 22
+    assert settings.ssh_key_path == Path("/config/ssh/id_ed25519")
+    assert settings.ssh_known_hosts_path == Path("/config/ssh/known_hosts")
+    assert settings.session_max_age == timedelta(days=7)
+
+
+def test_ssh_paths_follow_config_dir(env: pytest.MonkeyPatch) -> None:
+    env.setenv("CONFIG_DIR", "/etc/marten")
+    settings = load_settings()
+    assert settings.ssh_key_path == Path("/etc/marten/ssh/id_ed25519")
+
+
+def test_missing_secret_key_names_the_variable(env: pytest.MonkeyPatch) -> None:
+    env.delenv("APP_SECRET_KEY")
+    assert problems(env) == ["APP_SECRET_KEY: required setting is missing"]
+
+
+def test_all_problems_are_reported_together(env: pytest.MonkeyPatch) -> None:
+    env.delenv("APP_SECRET_KEY")
+    env.setenv("TZ", "Mars/Olympus")
+    env.setenv("KEEP_RUNS_DEFAULT", "500")
+    found = problems(env)
+    assert len(found) == 3
+    assert {p.split(":")[0] for p in found} == {"APP_SECRET_KEY", "TZ", "KEEP_RUNS_DEFAULT"}
+
+
+def test_short_secret_key_is_rejected(env: pytest.MonkeyPatch) -> None:
+    env.setenv("APP_SECRET_KEY", "short")
+    assert problems(env) == ["APP_SECRET_KEY: must be at least 32 characters long"]
+
+
+def test_password_hash_must_be_argon2(env: pytest.MonkeyPatch) -> None:
+    env.setenv("APP_PASSWORD_HASH", "plain-password")
+    assert problems(env) == ["APP_PASSWORD_HASH: must be an argon2 hash (starts with $argon2)"]
+
+
+def test_password_hash_required_in_password_mode(env: pytest.MonkeyPatch) -> None:
+    env.delenv("APP_PASSWORD_HASH")
+    assert problems(env) == ["APP_PASSWORD_HASH: required when AUTH_MODE=password"]
+
+
+def test_proxy_mode_needs_trusted_proxies_but_no_password(env: pytest.MonkeyPatch) -> None:
+    env.delenv("APP_PASSWORD_HASH")
+    env.setenv("AUTH_MODE", "proxy")
+    assert problems(env) == ["TRUSTED_PROXIES: required when AUTH_MODE=proxy"]
+    env.setenv("TRUSTED_PROXIES", "172.18.0.0/16")
+    assert load_settings().auth_mode == "proxy"
+
+
+def test_trusted_proxies_are_parsed(env: pytest.MonkeyPatch) -> None:
+    env.setenv("TRUSTED_PROXIES", "10.0.0.1, 172.18.0.0/16,fd00::/8")
+    assert load_settings().trusted_proxies == [
+        ip_network("10.0.0.1/32"),
+        ip_network("172.18.0.0/16"),
+        ip_network("fd00::/8"),
+    ]
+
+
+def test_invalid_trusted_proxy_is_rejected(env: pytest.MonkeyPatch) -> None:
+    env.setenv("TRUSTED_PROXIES", "10.0.0.1,proxy.local")
+    [problem] = problems(env)
+    assert problem.startswith("TRUSTED_PROXIES: must be comma-separated IP addresses")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("", ""),
+        ("/", ""),
+        ("/marten", "/marten"),
+        ("/marten/", "/marten"),
+        ("/apps/marten", "/apps/marten"),
+    ],
+)
+def test_base_path_is_normalised(env: pytest.MonkeyPatch, raw: str, expected: str) -> None:
+    env.setenv("BASE_PATH", raw)
+    assert load_settings().base_path == expected
+
+
+@pytest.mark.parametrize("raw", ["marten", "/mar ten", "/a//b", "/a/../b", "/a/./b", "/a?x=1"])
+def test_invalid_base_path_is_rejected(env: pytest.MonkeyPatch, raw: str) -> None:
+    env.setenv("BASE_PATH", raw)
+    [problem] = problems(env)
+    assert problem.startswith("BASE_PATH:")
+
+
+def test_event_sinks_are_parsed_and_seq_needs_url(env: pytest.MonkeyPatch) -> None:
+    env.setenv("EVENT_SINKS", "Seq, seq")
+    assert problems(env) == ["SEQ_URL: required when EVENT_SINKS contains seq"]
+    env.setenv("SEQ_URL", "http://seq:5341")
+    assert load_settings().event_sinks == ["seq"]
+
+
+def test_unknown_event_sink_is_rejected(env: pytest.MonkeyPatch) -> None:
+    env.setenv("EVENT_SINKS", "seq,loki")
+    assert problems(env) == ["EVENT_SINKS: unknown event sink(s) loki; available: seq"]
+
+
+def test_empty_values_count_as_unset(env: pytest.MonkeyPatch) -> None:
+    env.setenv("SEQ_URL", "")
+    env.setenv("EVENT_SINKS", "")
+    settings = load_settings()
+    assert settings.seq_url is None
+    assert settings.event_sinks == []
+
+
+def test_session_max_age_uses_duration_format(env: pytest.MonkeyPatch) -> None:
+    env.setenv("SESSION_MAX_AGE", "12h")
+    assert load_settings().session_max_age == timedelta(hours=12)
+    env.setenv("SESSION_MAX_AGE", "3600")
+    [problem] = problems(env)
+    assert problem.startswith("SESSION_MAX_AGE: invalid duration '3600'")
+
+
+def test_invalid_language_is_rejected(env: pytest.MonkeyPatch) -> None:
+    env.setenv("DEFAULT_LANGUAGE", "Polish")
+    assert problems(env) == ["DEFAULT_LANGUAGE: must be a language code such as en or pl"]
+
+
+def test_timezone_property(env: pytest.MonkeyPatch) -> None:
+    env.setenv("TZ", "Europe/Warsaw")
+    assert load_settings().timezone.key == "Europe/Warsaw"
+
+
+def test_secret_read_from_file(env: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    key_file = tmp_path / "key"
+    key_file.write_text("f" * 40 + "\n", encoding="utf-8")
+    env.delenv("APP_SECRET_KEY")
+    env.setenv("APP_SECRET_KEY_FILE", str(key_file))
+    assert load_settings().app_secret_key.get_secret_value() == "f" * 40
+
+
+def test_secret_and_file_together_is_an_error(env: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    key_file = tmp_path / "key"
+    key_file.write_text("f" * 40, encoding="utf-8")
+    env.setenv("APP_SECRET_KEY_FILE", str(key_file))
+    assert problems(env) == [
+        "APP_SECRET_KEY: set either APP_SECRET_KEY or APP_SECRET_KEY_FILE, not both"
+    ]
+
+
+def test_missing_secret_file_names_the_variable(env: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    env.delenv("APP_SECRET_KEY")
+    env.setenv("APP_SECRET_KEY_FILE", str(tmp_path / "missing"))
+    [problem] = problems(env)
+    assert problem.startswith("APP_SECRET_KEY_FILE: cannot read")
+
+
+def test_secrets_never_appear_in_repr_or_errors(env: pytest.MonkeyPatch) -> None:
+    env.setenv("SEQ_API_KEY", "seq-api-key-value")
+    settings = load_settings()
+    for text in (repr(settings), str(settings)):
+        assert VALID_KEY not in text
+        assert VALID_HASH not in text
+        assert "seq-api-key-value" not in text
+
+    env.setenv("APP_SECRET_KEY", "too-short-secret")
+    with pytest.raises(ConfigurationError) as info:
+        load_settings()
+    assert "too-short-secret" not in str(info.value)
