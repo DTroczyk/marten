@@ -52,9 +52,20 @@ class _FileProblemError(Exception):
     """``script.yaml`` cannot be read or parsed into a mapping."""
 
 
+def _is_script_folder(path: Path) -> bool:
+    """Whether ``path`` holds a ``script.yaml``.
+
+    Entries that cannot be inspected count too, so they are listed with an error instead of
+    silently disappearing.
+    """
+    try:
+        return path.is_dir() and (path / MANIFEST_FILE).is_file()
+    except OSError:
+        return True
+
+
 def _script_folders(scripts_dir: Path) -> list[Path]:
-    folders = (child for child in scripts_dir.iterdir() if child.is_dir())
-    return sorted(folder for folder in folders if (folder / MANIFEST_FILE).is_file())
+    return sorted(child for child in scripts_dir.iterdir() if _is_script_folder(child))
 
 
 def _read_manifest_file(path: Path) -> Mapping[object, object]:
@@ -80,6 +91,9 @@ def _read_manifest_file(path: Path) -> Mapping[object, object]:
     except yaml.YAMLError as exc:
         msg = f"invalid YAML: {exc}"
         raise _FileProblemError(msg) from exc
+    except RecursionError as exc:
+        msg = "invalid YAML: nesting too deep"
+        raise _FileProblemError(msg) from exc
     if not isinstance(data, dict):
         msg = f"{MANIFEST_FILE} must be a mapping of fields such as name and run"
         raise _FileProblemError(msg)
@@ -103,7 +117,6 @@ def _local_command_file(folder: Path, data: Mapping[object, object]) -> Path | N
 def load_script(folder: Path, host_names: Collection[str], scripts_root: Path) -> ScriptEntry:
     """Load and validate the script in ``folder``; problems are returned as errors."""
     script_id = folder.name
-    manifest_path = folder / MANIFEST_FILE
     errors: list[ManifestError] = []
     if not _SCRIPT_ID_RE.fullmatch(script_id):
         errors.append(
@@ -113,8 +126,27 @@ def load_script(folder: Path, host_names: Collection[str], scripts_root: Path) -
                 "use lowercase letters, digits, - and _",
             )
         )
+    try:
+        return _load_folder(folder, host_names, scripts_root, errors)
+    except OSError as exc:
+        problem = f"cannot read the script folder: {exc.strerror}"
+    except RuntimeError:  # Path.resolve() on a symlink loop (Python 3.12)
+        problem = "cannot resolve the script folder (check for symlink loops)"
+    errors.append(ManifestError("", problem))
+    return ScriptEntry(script_id, folder, None, tuple(errors), (folder / MANIFEST_FILE,))
+
+
+def _load_folder(
+    folder: Path, host_names: Collection[str], scripts_root: Path, errors: list[ManifestError]
+) -> ScriptEntry:
+    """The part of :func:`load_script` that touches the file system; may raise ``OSError``."""
+    script_id = folder.name
+    manifest_path = folder / MANIFEST_FILE
     if not folder.resolve().is_relative_to(scripts_root):
         errors.append(ManifestError("", "script folder resolves outside the scripts folder"))
+        return ScriptEntry(script_id, folder, None, tuple(errors), (manifest_path,))
+    if not manifest_path.resolve().is_relative_to(scripts_root):
+        errors.append(ManifestError("", f"{MANIFEST_FILE} resolves outside the scripts folder"))
         return ScriptEntry(script_id, folder, None, tuple(errors), (manifest_path,))
     try:
         data = _read_manifest_file(manifest_path)
@@ -160,4 +192,11 @@ def scan_signature(scripts_dir: Path, extra_files: Iterable[Path] = ()) -> Signa
     manifests: set[Path] = set()
     if scripts_dir.is_dir():
         manifests = {child / MANIFEST_FILE for child in scripts_dir.iterdir() if child.is_dir()}
-    return tuple(_stat(path) for path in sorted(manifests | set(extra_files)))
+    return tuple(_stat(path) for path in sorted(manifests | set(extra_files), key=str))
+
+
+def extend_signature(signature: Signature, files: Iterable[Path]) -> Signature:
+    """Add the current state of those ``files`` that ``signature`` does not cover yet."""
+    known = {path for path, _, _ in signature}
+    added = [_stat(path) for path in set(files) if str(path) not in known]
+    return tuple(sorted((*signature, *added), key=lambda item: item[0]))

@@ -7,11 +7,11 @@ The manifest package knows nothing about SSH: host names are passed in by the ca
 
 from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 
-from croniter import croniter
+from croniter import CroniterBadDateError, croniter
 from pydantic import (
     BaseModel,
     BeforeValidator,
@@ -37,6 +37,7 @@ LOCAL_COMMAND_SUFFIXES = frozenset({".py", ".sh"})
 
 CRON_FIELDS = 5
 DEFAULT_TIMEOUT = timedelta(hours=1)
+_CRON_PROBE_START = datetime(2000, 1, 1, tzinfo=UTC)
 MIN_KEEP_RUNS = 1
 MAX_KEEP_RUNS = 100
 
@@ -97,8 +98,12 @@ def resolve_local_command(script_dir: Path, command: str) -> Path:
     if ".." in path.parts:
         msg = "must not contain '..'; the file must be inside the script folder"
         raise ValueError(msg)
-    root = script_dir.resolve()
-    resolved = (root / path).resolve()
+    try:
+        root = script_dir.resolve()
+        resolved = (root / path).resolve()
+    except (OSError, RuntimeError) as exc:  # RuntimeError: symlink loop on Python 3.12
+        msg = "cannot be resolved (check for symlink loops)"
+        raise ValueError(msg) from exc
     if not resolved.is_relative_to(root):
         msg = "resolves outside the script folder (check for symlinks)"
         raise ValueError(msg)
@@ -111,7 +116,13 @@ def _check_local_command(script_dir: Path, command: str) -> None:
         allowed = " or ".join(sorted(LOCAL_COMMAND_SUFFIXES))
         msg = f"local scripts must be {allowed} files, got {command!r}"
         raise ValueError(msg)
-    if not resolve_local_command(script_dir, command).is_file():
+    resolved = resolve_local_command(script_dir, command)
+    try:
+        exists = resolved.is_file()
+    except OSError as exc:
+        msg = f"file {command!r} cannot be accessed: {exc.strerror}"
+        raise ValueError(msg) from exc
+    if not exists:
         msg = f"file {command!r} not found in the script folder"
         raise ValueError(msg)
 
@@ -257,6 +268,11 @@ class Schedule(BaseModel):
         if not croniter.is_valid(cron):
             msg = f"invalid cron expression {cron!r}"
             raise ValueError(msg)
+        try:
+            croniter(cron, _CRON_PROBE_START).get_next(datetime)
+        except CroniterBadDateError as exc:
+            msg = f"cron expression {cron!r} never matches a date"
+            raise ValueError(msg) from exc
         return cron
 
 

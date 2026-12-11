@@ -8,7 +8,13 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from marten.manifest.discovery import ScriptEntry, Signature, discover_scripts, scan_signature
+from marten.manifest.discovery import (
+    ScriptEntry,
+    Signature,
+    discover_scripts,
+    extend_signature,
+    scan_signature,
+)
 
 DEFAULT_POLL_INTERVAL = 5.0
 """Seconds between checks of the scripts folder for changes."""
@@ -55,16 +61,23 @@ class ManifestRegistry:
         """Call ``callback`` after every reload; its errors are logged, not raised."""
         self._subscribers.append(callback)
 
-    def _scan(self) -> tuple[list[ScriptEntry], Signature]:
-        entries = discover_scripts(self._scripts_dir, self._host_names)
-        return entries, scan_signature(self._scripts_dir, _watched_files(entries))
-
     async def reload(self) -> None:
-        """Scan the scripts folder again and notify subscribers."""
+        """Scan the scripts folder again and notify subscribers.
+
+        The signature is taken before the scan: a change made during the scan causes one
+        more reload instead of being missed, and a scan that fails is not retried until
+        something changes.
+        """
         async with self._lock:
-            entries, signature = await asyncio.to_thread(self._scan)
+            self._signature = await asyncio.to_thread(
+                scan_signature, self._scripts_dir, _watched_files(self._entries)
+            )
+            entries = await asyncio.to_thread(discover_scripts, self._scripts_dir, self._host_names)
             self._entries = tuple(entries)
-            self._signature = signature
+            # Command files watched for the first time: the scan only checked they exist.
+            self._signature = await asyncio.to_thread(
+                extend_signature, self._signature, _watched_files(entries)
+            )
         invalid = sum(1 for entry in entries if not entry.valid)
         logger.info("Loaded %d script(s), %d invalid", len(entries), invalid)
         for callback in list(self._subscribers):

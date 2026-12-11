@@ -6,9 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from marten.manifest.discovery import ScriptEntry, discover_scripts
 from marten.manifest.registry import ManifestRegistry
 
 VALID = "name: Demo\nrun:\n  target: local\n  command: main.py\n"
+TARGET = "marten.manifest.registry.discover_scripts"
 
 
 def add_script(root: Path, script_id: str, command: bool = True) -> Path:
@@ -151,3 +153,44 @@ async def test_polling_survives_errors(
 
 async def test_stop_without_start_is_harmless(tmp_path: Path) -> None:
     await ManifestRegistry(tmp_path, set()).stop()
+
+
+async def test_change_during_scan_is_not_missed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = add_script(tmp_path, "demo")
+    registry = ManifestRegistry(tmp_path, set())
+    await registry.reload()
+    real_discover = discover_scripts
+
+    def discover_then_edit(scripts_dir: Path, host_names: frozenset[str]) -> list[ScriptEntry]:
+        entries = real_discover(scripts_dir, host_names)
+        (folder / "script.yaml").write_text(VALID + "colour: red\n")
+        bump_mtime(folder / "script.yaml")
+        return entries
+
+    monkeypatch.setattr(TARGET, discover_then_edit)
+    await registry.reload()
+    assert registry.entries[0].valid
+    monkeypatch.undo()
+    assert await registry.check_for_changes() is True
+    assert not registry.entries[0].valid
+    assert await registry.check_for_changes() is False
+
+
+async def test_failed_scan_is_not_retried_until_something_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = ManifestRegistry(tmp_path, set())
+
+    def broken(scripts_dir: Path, host_names: frozenset[str]) -> list[ScriptEntry]:
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(TARGET, broken)
+    with pytest.raises(OSError, match="disk gone"):
+        await registry.reload()
+    assert await registry.check_for_changes() is False
+    monkeypatch.undo()
+    add_script(tmp_path, "demo")
+    assert await registry.check_for_changes() is True
+    assert [e.id for e in registry.entries] == ["demo"]

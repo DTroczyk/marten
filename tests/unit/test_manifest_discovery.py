@@ -10,11 +10,14 @@ from marten.manifest.discovery import (
     MAX_MANIFEST_BYTES,
     ScriptEntry,
     discover_scripts,
+    extend_signature,
+    load_script,
     scan_signature,
 )
 
 VALID = "name: Demo\nrun:\n  target: local\n  command: main.py\n"
 HOSTS = frozenset({"host"})
+needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
 
 
 def add_script(root: Path, script_id: str, manifest: str | bytes, command: bool = True) -> Path:
@@ -83,7 +86,7 @@ def test_oversized_file_is_reported(tmp_path: Path) -> None:
     assert "larger than 256 KiB" in messages(entry)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+@needs_non_root
 def test_unreadable_file_is_reported(tmp_path: Path) -> None:
     manifest = add_script(tmp_path, "demo", VALID) / "script.yaml"
     manifest.chmod(0)
@@ -175,3 +178,85 @@ def test_signature_tracks_extra_files(tmp_path: Path) -> None:
 def _stat(path: Path) -> tuple[int, int]:
     stat = path.stat()
     return (stat.st_mtime_ns, stat.st_size)
+
+
+def test_command_symlink_loop_is_reported(tmp_path: Path) -> None:
+    folder = add_script(tmp_path, "demo", VALID.replace("main.py", "loop.py"), command=False)
+    (folder / "loop.py").symlink_to(folder / "loop.py")
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    assert "run.command: cannot be resolved" in messages(entry)
+    assert entry.watched_files == (folder / "script.yaml",)
+
+
+@needs_non_root
+def test_command_in_unreadable_subfolder_is_reported(tmp_path: Path) -> None:
+    folder = add_script(tmp_path, "demo", VALID.replace("main.py", "sub/task.py"), command=False)
+    (folder / "sub").mkdir()
+    (folder / "sub" / "task.py").write_text("")
+    (folder / "sub").chmod(0)
+    try:
+        [entry] = discover_scripts(tmp_path, HOSTS)
+    finally:
+        (folder / "sub").chmod(0o755)
+    assert not entry.valid
+    assert [e.location for e in entry.errors] == ["run.command"]
+
+
+@needs_non_root
+def test_unreadable_script_folder_does_not_hide_others(tmp_path: Path) -> None:
+    add_script(tmp_path, "good", VALID)
+    locked = add_script(tmp_path, "locked", VALID)
+    locked.chmod(0)
+    try:
+        scripts = by_id(discover_scripts(tmp_path, HOSTS))
+    finally:
+        locked.chmod(0o755)
+    assert scripts["good"].valid
+    assert "cannot read" in messages(scripts["locked"])
+
+
+def test_folder_symlink_loop_is_reported(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "loop").symlink_to(scripts / "loop")
+    assert discover_scripts(scripts, HOSTS) == []
+
+
+def test_load_script_reports_symlink_loop(tmp_path: Path) -> None:
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    entry = load_script(tmp_path / "loop", HOSTS, tmp_path.resolve())
+    assert "symlink loop" in messages(entry)
+
+
+def test_deeply_nested_yaml_is_reported(tmp_path: Path) -> None:
+    add_script(tmp_path, "deep", "name: " + "[" * 5000 + "]" * 5000 + "\n")
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    assert "nesting too deep" in messages(entry)
+
+
+def test_manifest_symlinked_outside_scripts_dir_is_rejected(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    folder = scripts / "demo"
+    folder.mkdir(parents=True)
+    (folder / "main.py").write_text("")
+    outside = tmp_path / "outside.yaml"
+    outside.write_text(VALID)
+    (folder / "script.yaml").symlink_to(outside)
+    [entry] = discover_scripts(scripts, HOSTS)
+    assert "script.yaml resolves outside the scripts folder" in messages(entry)
+
+
+def test_extend_signature_adds_only_new_files(tmp_path: Path) -> None:
+    folder = add_script(tmp_path, "demo", VALID)
+    base = scan_signature(tmp_path)
+    extended = extend_signature(base, [folder / "main.py", folder / "script.yaml"])
+    assert extended == scan_signature(tmp_path, [folder / "main.py"])
+
+
+def test_load_script_reports_os_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def denied(*args: object) -> ScriptEntry:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr("marten.manifest.discovery._load_folder", denied)
+    entry = load_script(tmp_path, HOSTS, tmp_path)
+    assert messages(entry) == "cannot read the script folder: Permission denied"

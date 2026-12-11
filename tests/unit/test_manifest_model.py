@@ -148,6 +148,8 @@ def test_local_command_in_subfolder(script_dir: Path) -> None:
         (minimal(schedule={"cron": "* * * *"}), "schedule.cron", "exactly 5 fields"),
         (minimal(schedule={"cron": "0 * * * * *"}), "schedule.cron", "got 6"),
         (minimal(schedule={"cron": "61 * * * *"}), "schedule.cron", "invalid cron"),
+        (minimal(schedule={"cron": "0 0 31 2 *"}), "schedule.cron", "never matches"),
+        (minimal(schedule={"cron": "0 0 30 2 *"}), "schedule.cron", "never matches"),
         (minimal(schedule={"cron": "0 2 * * *", "tz": "UTC"}), "schedule.tz", "unknown field"),
         (minimal(timeout="1.5h"), "timeout", "invalid duration"),
         (minimal(timeout="0s"), "timeout", "invalid duration"),
@@ -292,3 +294,7 @@ def test_error_text() -> None:
 def test_model_requires_validation_context() -> None:
     with pytest.raises(TypeError, match="load_manifest"):
         ScriptManifest.model_validate(minimal())
+
+
+def test_leap_day_cron_is_valid(script_dir: Path) -> None:
+    assert load(minimal(schedule={"cron": "0 0 29 2 *"}), script_dir).schedule.cron
