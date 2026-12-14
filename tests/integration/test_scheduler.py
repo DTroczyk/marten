@@ -1,0 +1,570 @@
+"""Tests for the scheduler: cron and one-time runs, reloads, missed runs and the loop."""
+
+import asyncio
+import logging
+import os
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+import yaml
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from marten.config import load_settings
+from marten.db.engine import create_engine, create_sessionmaker, database_url
+from marten.db.migrate import upgrade_database
+from marten.db.models import Run, RunStatus, RunTrigger, ScheduledRun, ScheduledRunStatus
+from marten.manifest import ManifestRegistry
+from marten.runner.errors import RunStartError
+from marten.runner.params import ParamValue
+from marten.runner.secrets import SecretsEnvProvider
+from marten.runner.service import RunService
+from marten.scheduler.service import ScheduleError, Scheduler
+from marten.scheduler.service import LATE_REASON, MISSED_REASON
+from tests.event_fakes import RecordingDispatcher
+
+WARSAW = ZoneInfo("Europe/Warsaw")
+START = datetime(2026, 7, 1, 10, 0, 30, tzinfo=UTC)  # 12:00:30 in Warsaw
+
+
+class FakeClock:
+    """A clock that moves only when the test advances it."""
+
+    def __init__(self, now: datetime) -> None:
+        self._now = now
+        self._changed = asyncio.Condition()
+        self.sleeps: list[datetime] = []
+        self.slept = asyncio.Event()
+
+    def now(self) -> datetime:
+        return self._now
+
+    async def sleep_until(self, when: datetime) -> None:
+        self.sleeps.append(when)
+        self.slept.set()
+        target = when
+        async with self._changed:
+            await self._changed.wait_for(lambda: self._now >= target)
+
+    def set(self, now: datetime) -> None:
+        """Move the clock without waking sleepers, for tests that call ``fire_due``."""
+        self._now = now
+
+    async def advance(self, delta: timedelta) -> None:
+        async with self._changed:
+            self._now += delta
+            self._changed.notify_all()
+
+
+@dataclass
+class StartedRun:
+    script_id: str
+    trigger: RunTrigger
+    params: dict[str, ParamValue]
+
+
+@dataclass
+class FakeRuns:
+    """Records run requests as runs; can refuse or fail them for chosen scripts."""
+
+    sessionmaker: async_sessionmaker[AsyncSession]
+    started: list[StartedRun] = field(default_factory=list)
+    refuse: dict[str, str] = field(default_factory=dict)
+    crash: set[str] = field(default_factory=set)
+    arrived: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def start_run(
+        self, script_id: str, trigger: RunTrigger, params: Mapping[str, ParamValue]
+    ) -> int:
+        self.arrived.set()
+        if script_id in self.refuse:
+            raise RunStartError(self.refuse[script_id])
+        if script_id in self.crash:
+            msg = "runner bug"
+            raise RuntimeError(msg)
+        self.started.append(StartedRun(script_id, trigger, dict(params)))
+        run = Run(
+            script_id=script_id,
+            trigger=trigger,
+            target="local",
+            status=RunStatus.RUNNING,
+            params=dict(params),
+        )
+        async with self.sessionmaker() as session:
+            session.add(run)
+            await session.commit()
+        return run.id
+
+    async def wait_started(self, count: int) -> None:
+        """Wait until ``count`` runs have been started."""
+        async with asyncio.timeout(5):
+            while len(self.started) < count:
+                self.arrived.clear()
+                await self.arrived.wait()
+
+
+@dataclass
+class Harness:
+    clock: FakeClock
+    runs: FakeRuns
+    registry: ManifestRegistry
+    sessionmaker: async_sessionmaker[AsyncSession]
+    scripts_dir: Path
+    schedulers: list[Scheduler] = field(default_factory=list)
+
+    def write_script(self, script_id: str, cron: str | None = None, **manifest: Any) -> None:
+        folder = self.scripts_dir / script_id
+        folder.mkdir(exist_ok=True)
+        (folder / "run.sh").write_text("echo hi\n")
+        data = {"name": script_id, "run": {"target": "local", "command": "run.sh"}, **manifest}
+        if cron is not None:
+            data["schedule"] = {"cron": cron}
+        (folder / "script.yaml").write_text(yaml.safe_dump(data))
+
+    async def scheduler(self, *, loop: bool = False) -> Scheduler:
+        """A loaded scheduler; with ``loop`` its background loop runs too."""
+        scheduler = Scheduler(
+            sessionmaker=self.sessionmaker,
+            registry=self.registry,
+            runs=self.runs,
+            timezone=WARSAW,
+            clock=self.clock,
+        )
+        await (scheduler.start() if loop else scheduler.load())
+        self.schedulers.append(scheduler)
+        return scheduler
+
+    async def row(self, scheduled_run_id: int) -> ScheduledRun:
+        async with self.sessionmaker() as session:
+            row = await session.get(ScheduledRun, scheduled_run_id)
+        assert row is not None
+        return row
+
+
+@pytest.fixture
+async def harness(tmp_path: Path) -> AsyncIterator[Harness]:
+    scripts_dir = tmp_path / "scripts"
+    data_dir = tmp_path / "data"
+    scripts_dir.mkdir()
+    data_dir.mkdir()
+    await asyncio.to_thread(upgrade_database, data_dir)
+    engine = create_engine(database_url(data_dir))
+    registry = ManifestRegistry(scripts_dir, set())
+    sessionmaker = create_sessionmaker(engine)
+    harness = Harness(FakeClock(START), FakeRuns(sessionmaker), registry, sessionmaker, scripts_dir)
+    yield harness
+    for scheduler in harness.schedulers:
+        await scheduler.stop()
+    await engine.dispose()
+
+
+async def at(harness: Harness, scheduler: Scheduler, when: datetime) -> None:
+    """Set the clock to ``when`` and let the scheduler start what is due."""
+    harness.clock.set(when)
+    await scheduler.fire_due()
+
+
+def warsaw(hour: int, minute: int, second: int = 0, day: int = 1) -> datetime:
+    return datetime(2026, 7, day, hour, minute, second, tzinfo=WARSAW)
+
+
+# Cron schedules
+
+
+async def test_cron_run_starts_when_due_with_the_cron_trigger(harness: Harness) -> None:
+    harness.write_script("tick", "*/5 * * * *")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    assert scheduler.next_run("tick") == warsaw(12, 5)
+    await at(harness, scheduler, warsaw(12, 4, 59))
+    assert harness.runs.started == []
+    await at(harness, scheduler, warsaw(12, 5))
+    assert harness.runs.started == [StartedRun("tick", RunTrigger.CRON, {})]
+    assert scheduler.next_run("tick") == warsaw(12, 10)
+
+
+async def test_cron_is_evaluated_in_the_configured_time_zone(harness: Harness) -> None:
+    harness.write_script("daily", "0 14 * * *")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    assert scheduler.next_run("daily") == datetime(2026, 7, 1, 12, 0, tzinfo=UTC)
+
+
+async def test_cron_runs_missed_while_the_app_was_down_are_not_caught_up(
+    harness: Harness,
+) -> None:
+    harness.write_script("tick", "* * * * *")
+    await harness.registry.reload()
+    # The schedule is computed from the start, so earlier minutes never fire.
+    scheduler = await harness.scheduler()
+    await scheduler.fire_due()
+    assert harness.runs.started == []
+    assert scheduler.next_run("tick") == warsaw(12, 1)
+
+
+async def test_cron_run_reached_too_late_is_skipped_once_without_catching_up(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    harness.write_script("tick", "* * * * *")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    # As if the host had been suspended for ten minutes.
+    await at(harness, scheduler, warsaw(12, 10, 30))
+    assert harness.runs.started == []
+    assert "Cron run of tick due at" in caplog.text
+    assert scheduler.next_run("tick") == warsaw(12, 11)
+    await at(harness, scheduler, warsaw(12, 11))
+    assert len(harness.runs.started) == 1
+
+
+async def test_cron_run_slightly_late_still_starts(harness: Harness) -> None:
+    harness.write_script("tick", "* * * * *")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    await at(harness, scheduler, warsaw(12, 1, 45))
+    assert len(harness.runs.started) == 1
+    assert scheduler.next_run("tick") == warsaw(12, 2)
+
+
+async def test_scripts_without_a_valid_schedule_have_no_next_run(harness: Harness) -> None:
+    harness.write_script("manual")
+    harness.write_script("broken", "* * * * *", timeout="never")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    assert scheduler.next_run("manual") is None
+    assert scheduler.next_run("broken") is None
+    assert scheduler.next_run("missing") is None
+
+
+async def test_refused_or_failing_cron_run_does_not_stop_other_scripts(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    for script_id in ("a-refused", "b-crashing", "c-fine"):
+        harness.write_script(script_id, "* * * * *")
+    await harness.registry.reload()
+    harness.runs.refuse["a-refused"] = "parameter 'x' is required"
+    harness.runs.crash.add("b-crashing")
+    scheduler = await harness.scheduler()
+    with caplog.at_level(logging.WARNING):
+        await at(harness, scheduler, warsaw(12, 1))
+    assert [run.script_id for run in harness.runs.started] == ["c-fine"]
+    assert "Cron run of a-refused not started: parameter 'x' is required" in caplog.text
+    assert "Starting the cron run of b-crashing failed" in caplog.text
+    assert scheduler.next_run("a-refused") == warsaw(12, 2)
+    assert scheduler.next_run("b-crashing") == warsaw(12, 2)
+
+
+async def test_manifest_changes_update_schedules_without_restart(harness: Harness) -> None:
+    harness.write_script("changed", "0 * * * *")
+    harness.write_script("kept", "*/10 * * * *")
+    harness.write_script("unscheduled", "* * * * *")
+    harness.write_script("removed", "* * * * *")
+    harness.write_script("invalid", "* * * * *")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    assert scheduler.next_run("changed") == warsaw(13, 0)
+    harness.write_script("changed", "30 * * * *")
+    harness.write_script("unscheduled")
+    harness.write_script("invalid", "* * * * *", timeout="never")
+    harness.write_script("added", "45 * * * *")
+    (harness.scripts_dir / "removed" / "script.yaml").unlink()
+    harness.clock.set(warsaw(12, 0, 40))
+    await harness.registry.reload()
+    assert scheduler.next_run("changed") == warsaw(12, 30)
+    assert scheduler.next_run("kept") == warsaw(12, 10)
+    assert scheduler.next_run("added") == warsaw(12, 45)
+    for script_id in ("unscheduled", "removed", "invalid"):
+        assert scheduler.next_run(script_id) is None
+
+
+async def test_reload_after_stop_changes_nothing(harness: Harness) -> None:
+    harness.write_script("tick", "0 * * * *")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    await scheduler.stop()
+    harness.write_script("tick", "30 * * * *")
+    await harness.registry.reload()
+    assert scheduler.next_run("tick") == warsaw(13, 0)
+
+
+# One-time runs
+
+
+async def test_one_time_run_starts_at_its_time_with_its_parameters(harness: Harness) -> None:
+    params = [{"name": "count", "label": "Count", "type": "number", "required": True}]
+    harness.write_script("report", params=params)
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    row = await scheduler.create_one_time_run("report", warsaw(13, 0), {"count": 3})
+    assert row.run_at == datetime(2026, 7, 1, 11, 0, tzinfo=UTC)
+    assert row.status is ScheduledRunStatus.PENDING
+    assert [r.id for r in await scheduler.pending_one_time_runs("report")] == [row.id]
+    assert scheduler.next_run("report") == warsaw(13, 0)
+    await at(harness, scheduler, warsaw(12, 59, 59))
+    assert harness.runs.started == []
+    await at(harness, scheduler, warsaw(13, 0))
+    assert harness.runs.started == [StartedRun("report", RunTrigger.ONCE, {"count": 3})]
+    stored = await harness.row(row.id)
+    assert stored.status is ScheduledRunStatus.STARTED
+    assert stored.run_id == 1
+    assert await scheduler.pending_one_time_runs() == []
+    assert scheduler.next_run("report") is None
+
+
+async def test_next_run_is_the_earlier_of_cron_and_one_time_runs(harness: Harness) -> None:
+    harness.write_script("both", "0 13 * * *")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    assert scheduler.next_run("both") == warsaw(13, 0)
+    await scheduler.create_one_time_run("both", warsaw(12, 30), {})
+    assert scheduler.next_run("both") == warsaw(12, 30)
+    later = await scheduler.create_one_time_run("both", warsaw(14, 0), {})
+    pending = await scheduler.pending_one_time_runs("both")
+    assert [r.run_at for r in pending] == [warsaw(12, 30), warsaw(14, 0)]
+    assert pending[-1].id == later.id
+
+
+@pytest.mark.parametrize(
+    ("script_id", "run_at", "params", "message"),
+    [
+        ("job", datetime(2026, 7, 1, 13, 0), {}, "time zone"),
+        ("job", START, {}, "in the future"),
+        ("job", START - timedelta(minutes=1), {}, "in the future"),
+        ("ghost", START + timedelta(hours=1), {}, "unknown script 'ghost'"),
+        ("broken", START + timedelta(hours=1), {}, "invalid script.yaml"),
+        ("job", START + timedelta(hours=1), {"nope": 1}, "unknown parameter"),
+    ],
+)
+async def test_invalid_one_time_runs_are_refused(
+    harness: Harness, script_id: str, run_at: datetime, params: dict[str, Any], message: str
+) -> None:
+    harness.write_script("job")
+    harness.write_script("broken", timeout="never")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    with pytest.raises(ScheduleError, match=message):
+        await scheduler.create_one_time_run(script_id, run_at, params)
+    assert await scheduler.pending_one_time_runs() == []
+
+
+async def test_one_time_run_can_be_cancelled_while_pending(harness: Harness) -> None:
+    harness.write_script("job")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    row = await scheduler.create_one_time_run("job", warsaw(13, 0), {})
+    assert await scheduler.cancel_one_time_run(row.id) is True
+    assert await scheduler.cancel_one_time_run(row.id) is False
+    assert await scheduler.cancel_one_time_run(9999) is False
+    assert (await harness.row(row.id)).status is ScheduledRunStatus.CANCELLED
+    assert scheduler.next_run("job") is None
+    await at(harness, scheduler, warsaw(13, 0))
+    assert harness.runs.started == []
+
+
+async def test_started_one_time_run_cannot_be_cancelled(harness: Harness) -> None:
+    harness.write_script("job")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    row = await scheduler.create_one_time_run("job", warsaw(13, 0), {})
+    await at(harness, scheduler, warsaw(13, 0))
+    assert await scheduler.cancel_one_time_run(row.id) is False
+    assert (await harness.row(row.id)).status is ScheduledRunStatus.STARTED
+
+
+async def test_one_time_runs_missed_while_down_are_skipped_at_startup(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    harness.write_script("job")
+    await harness.registry.reload()
+    first = await harness.scheduler()
+    missed = await first.create_one_time_run("job", warsaw(12, 30), {})
+    future = await first.create_one_time_run("job", warsaw(14, 0), {})
+    await first.stop()
+    # The app comes back at 13:00.
+    harness.clock.set(warsaw(13, 0))
+    second = await harness.scheduler()
+    stored = await harness.row(missed.id)
+    assert stored.status is ScheduledRunStatus.SKIPPED
+    assert stored.reason == MISSED_REASON
+    assert "Skipped 1 one-time run(s) missed while the app was down" in caplog.text
+    assert second.next_run("job") == warsaw(14, 0)
+    await at(harness, second, warsaw(14, 0))
+    assert harness.runs.started == [StartedRun("job", RunTrigger.ONCE, {})]
+    assert (await harness.row(future.id)).status is ScheduledRunStatus.STARTED
+
+
+async def test_one_time_run_reached_too_late_is_skipped(harness: Harness) -> None:
+    harness.write_script("job")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    row = await scheduler.create_one_time_run("job", warsaw(12, 30), {})
+    await at(harness, scheduler, warsaw(12, 35))
+    assert harness.runs.started == []
+    stored = await harness.row(row.id)
+    assert stored.status is ScheduledRunStatus.SKIPPED
+    assert stored.reason == LATE_REASON
+
+
+async def test_one_time_run_of_a_removed_script_is_skipped_with_the_reason(
+    harness: Harness,
+) -> None:
+    harness.write_script("job")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    row = await scheduler.create_one_time_run("job", warsaw(12, 30), {})
+    harness.runs.refuse["job"] = "unknown script 'job'"
+    await at(harness, scheduler, warsaw(12, 30))
+    stored = await harness.row(row.id)
+    assert stored.status is ScheduledRunStatus.SKIPPED
+    assert stored.reason == "unknown script 'job'"
+    assert stored.run_id is None
+
+
+async def test_failing_one_time_run_is_skipped_and_others_still_start(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    harness.write_script("crashing")
+    harness.write_script("fine")
+    await harness.registry.reload()
+    harness.runs.crash.add("crashing")
+    scheduler = await harness.scheduler()
+    crashing = await scheduler.create_one_time_run("crashing", warsaw(12, 30), {})
+    await scheduler.create_one_time_run("fine", warsaw(12, 30), {})
+    await at(harness, scheduler, warsaw(12, 30))
+    assert [run.script_id for run in harness.runs.started] == ["fine"]
+    stored = await harness.row(crashing.id)
+    assert stored.status is ScheduledRunStatus.SKIPPED
+    assert stored.reason == "internal error; see the app log"
+    assert f"Starting one-time run {crashing.id} of crashing failed" in caplog.text
+
+
+async def test_timestamps_are_stored_in_utc(harness: Harness) -> None:
+    harness.write_script("job")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    await scheduler.create_one_time_run("job", warsaw(13, 0), {})
+    async with harness.sessionmaker() as session:
+        raw = (await session.execute(text("SELECT run_at FROM scheduled_runs"))).scalar_one()
+    assert str(raw).startswith("2026-07-01 11:00:00")
+
+
+# The background loop
+
+
+async def test_loop_starts_cron_runs_when_the_clock_reaches_them(harness: Harness) -> None:
+    harness.write_script("tick", "* * * * *")
+    await harness.registry.reload()
+    await harness.scheduler(loop=True)
+    await harness.clock.advance(timedelta(seconds=30))
+    await harness.runs.wait_started(1)
+    assert harness.runs.started == [StartedRun("tick", RunTrigger.CRON, {})]
+    await harness.clock.advance(timedelta(minutes=1))
+    await harness.runs.wait_started(2)
+
+
+async def test_loop_wakes_up_for_a_new_one_time_run(harness: Harness) -> None:
+    harness.write_script("job")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler(loop=True)
+    await scheduler.create_one_time_run("job", START + timedelta(seconds=10), {})
+    await harness.clock.advance(timedelta(seconds=10))
+    await harness.runs.wait_started(1)
+    assert harness.runs.started == [StartedRun("job", RunTrigger.ONCE, {})]
+
+
+async def test_loop_sleeps_at_most_a_minute(harness: Harness) -> None:
+    harness.write_script("daily", "0 3 * * *")
+    await harness.registry.reload()
+    await harness.scheduler(loop=True)
+    await asyncio.wait_for(harness.clock.slept.wait(), 5)
+    assert harness.clock.sleeps[0] == START + timedelta(minutes=1)
+
+
+async def test_loop_survives_a_failing_pass(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    harness.write_script("job")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler(loop=True)
+    original = scheduler.fire_due
+    calls = 0
+
+    async def failing_once() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            msg = "database is locked"
+            raise RuntimeError(msg)
+        await original()
+
+    monkeypatch.setattr(scheduler, "fire_due", failing_once)
+    await scheduler.create_one_time_run("job", START + timedelta(seconds=10), {})
+    await harness.clock.advance(timedelta(seconds=10))
+    await harness.runs.wait_started(1)
+    assert "Scheduler pass failed" in caplog.text
+
+
+async def test_stop_ends_the_loop_and_no_run_starts_afterwards(harness: Harness) -> None:
+    harness.write_script("tick", "* * * * *")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler(loop=True)
+    await scheduler.stop()
+    await harness.clock.advance(timedelta(minutes=5))
+    await asyncio.sleep(0)
+    assert harness.runs.started == []
+    await scheduler.stop()  # stopping twice is harmless
+
+
+# With the real run service
+
+
+async def test_scheduled_runs_go_through_the_run_service(
+    harness: Harness, env: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env.setenv("SCRIPTS_DIR", str(harness.scripts_dir))
+    env.setenv("DATA_DIR", str(tmp_path / "data"))
+    env.setenv("CONFIG_DIR", str(tmp_path))
+    settings = load_settings()
+    service = RunService(
+        settings=settings,
+        sessionmaker=harness.sessionmaker,
+        registry=harness.registry,
+        events=RecordingDispatcher(),
+        secrets=SecretsEnvProvider(tmp_path / "secrets.env"),
+        inherited_environment={"PATH": os.environ["PATH"]},
+    )
+    await service.start()
+    harness.write_script("slow", "* * * * *", params=[{"name": "n", "label": "N", "type": "text"}])
+    (harness.scripts_dir / "slow" / "run.sh").write_text("echo $RUN_TRIGGER $PARAM_N\nsleep 30\n")
+    await harness.registry.reload()
+    scheduler = Scheduler(
+        sessionmaker=harness.sessionmaker,
+        registry=harness.registry,
+        runs=service,
+        timezone=WARSAW,
+        clock=harness.clock,
+    )
+    try:
+        await scheduler.load()
+        once = await scheduler.create_one_time_run("slow", warsaw(12, 1), {"n": "x"})
+        # The cron run starts; the one-time run due at the same time is skipped by the
+        # script's concurrency policy (skip), as any other run would be.
+        await at(harness, scheduler, warsaw(12, 1))
+        async with harness.sessionmaker() as session:
+            runs = (await session.scalars(select(Run).order_by(Run.id))).all()
+        assert [(run.trigger, run.status) for run in runs] == [
+            (RunTrigger.CRON, RunStatus.RUNNING),
+            (RunTrigger.ONCE, RunStatus.SKIPPED),
+        ]
+        assert runs[1].params == {"n": "x"}
+        stored = await harness.row(once.id)
+        assert stored.status is ScheduledRunStatus.STARTED
+        assert stored.run_id == runs[1].id
+    finally:
+        await scheduler.stop()
+        await service.aclose()

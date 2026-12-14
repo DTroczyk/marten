@@ -33,6 +33,7 @@ from marten.runner.local import LocalExecutor
 from marten.runner.output import OutputLine, StreamEnd
 from marten.runner.secrets import SecretsEnvProvider
 from marten.runner.service import CANNOT_START_EXIT_CODE, RunService
+from marten.scheduler.service import Scheduler
 from tests.event_fakes import RecordingDispatcher
 from tests.processes import wait_until_dead
 
@@ -394,7 +395,7 @@ async def test_unexpected_runner_errors_fail_the_run_without_crashing(
     assert harness.of_type(EventType.RUN_FAILED) == []
 
 
-async def test_app_lifespan_provides_the_run_service_and_protects_the_process(
+async def test_app_lifespan_provides_the_run_service_and_scheduler_and_protects_the_process(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[str] = []
@@ -402,6 +403,7 @@ async def test_app_lifespan_provides_the_run_service_and_protects_the_process(
     app = create_app(settings)
     async with app.router.lifespan_context(app):
         assert isinstance(app.state.runs, RunService)
+        assert isinstance(app.state.scheduler, Scheduler)
     assert calls == ["undumpable"]
 
 
