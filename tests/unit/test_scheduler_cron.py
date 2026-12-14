@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from marten.scheduler import cron
 from marten.scheduler.cron import next_fire_time
 
 WARSAW = ZoneInfo("Europe/Warsaw")
@@ -84,17 +85,38 @@ def test_repeated_time_fires_once_at_its_first_occurrence() -> None:
     )
 
 
-def test_frequent_job_across_the_autumn_change_skips_the_repeated_hour() -> None:
-    times = fire_times("*/30 * * * *", utc(2026, 10, 24, 23, 45), 5)
-    assert times == [
-        utc(2026, 10, 25, 0, 0),  # 02:00 CEST
-        utc(2026, 10, 25, 0, 30),  # 02:30 CEST
-        utc(2026, 10, 25, 2, 0),  # 03:00 CET; the repeated 02:00 and 02:30 CET are skipped
-        utc(2026, 10, 25, 2, 30),
-        utc(2026, 10, 25, 3, 0),
-    ]
-    # Asked during the repeated hour, the next time is after it.
-    assert next_fire_time("* * * * *", WARSAW, utc(2026, 10, 25, 1, 5)) == utc(2026, 10, 25, 2)
+def test_every_hour_job_keeps_real_time_through_the_repeated_hour() -> None:
+    # Vixie cron: with `*` as the hour, the repeated 02:00-02:59 hour fires again.
+    times = fire_times("*/15 * * * *", utc(2026, 10, 24, 23, 50), 10)
+    assert times == [utc(2026, 10, 25, 0, minute) for minute in (0, 15, 30, 45)] + [
+        utc(2026, 10, 25, 1, minute)
+        for minute in (0, 15, 30, 45)  # 02:00-02:45 CET
+    ] + [utc(2026, 10, 25, 2, 0), utc(2026, 10, 25, 2, 15)]  # 03:00 CET onwards
+    hourly = fire_times("0 * * * *", utc(2026, 10, 24, 23, 30), 3)
+    assert hourly == [utc(2026, 10, 25, 0), utc(2026, 10, 25, 1), utc(2026, 10, 25, 2)]
+    # Asked during either occurrence of the repeated hour, the next real time comes next.
+    assert next_fire_time("*/5 * * * *", WARSAW, utc(2026, 10, 25, 0, 57)) == utc(2026, 10, 25, 1)
+    assert next_fire_time("*/5 * * * *", WARSAW, utc(2026, 10, 25, 1, 7)) == utc(
+        2026, 10, 25, 1, 10
+    )
+
+
+def test_job_with_a_specific_hour_fires_once_in_the_repeated_hour() -> None:
+    times = fire_times("*/30 2 * * *", utc(2026, 10, 24, 12), 3)
+    assert times == [utc(2026, 10, 25, 0, 0), utc(2026, 10, 25, 0, 30), utc(2026, 10, 26, 1, 0)]
+
+
+def test_skipped_times_that_coincide_with_later_times_fire_once() -> None:
+    # 02:00 and 02:30 do not exist on 2026-03-29; shifted, they meet 03:00 and 03:30 CEST.
+    times = fire_times("0,30 2,3 * * *", utc(2026, 3, 28, 12), 3)
+    assert times == [utc(2026, 3, 29, 1, 0), utc(2026, 3, 29, 1, 30), utc(2026, 3, 30, 0, 0)]
+
+
+def test_search_limit_raises_instead_of_guessing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cron, "MAX_CANDIDATES", 1)
+    # Near the autumn change the search starts three hours early: one candidate is not enough.
+    with pytest.raises(RuntimeError, match="no fire time of"):
+        next_fire_time("*/15 * * * *", WARSAW, utc(2026, 10, 25, 0, 50))
 
 
 def test_expression_that_never_matches() -> None:
