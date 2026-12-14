@@ -1,0 +1,56 @@
+{#- The one-time run form and the pending and skipped one-time runs of a script; context:
+    entry, schedule, pending_runs, skipped_runs, cancel_failed, timezone, max_value_kib -#}
+{% from "_param_fields.html" import param_fields, form_problems with context %}
+{% from "_labels.html" import timestamp, when_error, skip_reason with context %}
+{% if entry.manifest %}
+<form method="post" action="{{ url_path('one_time_run_create', script_id=entry.id) }}" class="run-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if schedule.has_field_errors %}
+  <p class="error" role="alert">{{ _("The run was not scheduled. Check the fields below.") }}</p>
+  {% endif %}
+  {{ form_problems(schedule.problems) }}
+  <label for="once-date">{{ _("Date") }}</label>
+  <input type="date" id="once-date" name="run_date" required value="{{ schedule.date }}"{% if schedule.date_error %} aria-invalid="true" aria-describedby="once-date-error"{% endif %}>
+  {% if schedule.date_error %}
+  <small id="once-date-error" class="error">{{ when_error(schedule.date_error) }}</small>
+  {% endif %}
+  <label for="once-time">{{ _("Time") }}</label>
+  <input type="time" id="once-time" name="run_time" required value="{{ schedule.time }}" aria-describedby="{% if schedule.time_error %}once-time-error {% endif %}once-time-help"{% if schedule.time_error %} aria-invalid="true"{% endif %}>
+  {% if schedule.time_error %}
+  <small id="once-time-error" class="error">{{ when_error(schedule.time_error) }}</small>
+  {% endif %}
+  <small id="once-time-help" class="help">{{ _("Time zone %(name)s.", name=timezone) }}</small>
+  {{ param_fields(schedule.fields, "once-param-", max_value_kib) }}
+  <button type="submit">{{ _("Schedule the run") }}</button>
+</form>
+{% endif %}
+<h3>{{ _("Pending one-time runs") }}</h3>
+{% if cancel_failed %}
+<p class="error" role="alert">{{ _("The one-time run was not cancelled: it has already started, was skipped or was cancelled.") }}</p>
+{% endif %}
+{% if pending_runs %}
+<ul class="one-time-runs">
+  {% for run in pending_runs %}
+  <li>
+    {{ timestamp(run.run_at) }}
+    {% if run.params %}
+    <small>{% for name, value in run.params | dictsort %}<code>{{ name }}={{ value | string | truncate(40) }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</small>
+    {% endif %}
+    <form method="post" action="{{ url_path('one_time_run_cancel', script_id=entry.id, scheduled_run_id=run.id) }}" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="secondary outline">{{ _("Cancel") }}</button>
+    </form>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p>{{ _("No one-time runs are scheduled.") }}</p>
+{% endif %}
+{% if skipped_runs %}
+<h3>{{ _("Skipped one-time runs") }}</h3>
+<ul class="one-time-runs">
+  {% for run in skipped_runs %}
+  <li>{{ timestamp(run.run_at) }}: {{ skip_reason(run) }}</li>
+  {% endfor %}
+</ul>
+{% endif %}

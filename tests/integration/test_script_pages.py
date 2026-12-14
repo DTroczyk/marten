@@ -159,10 +159,13 @@ async def test_script_list_in_polish(panel: Panel) -> None:
 
 async def test_pending_one_time_run_is_the_next_run_when_earlier(panel: Panel) -> None:
     run_at = (utcnow() + timedelta(minutes=5)).replace(second=0, microsecond=0)
+    scheduler = panel.app.state.scheduler
+    await scheduler.create_one_time_run("backup", run_at, {})
+    # Missed while the app was down: skipped at the next start, never the next run.
     async with panel.app.state.db_sessionmaker() as session:
-        session.add(ScheduledRun(script_id="backup", run_at=run_at))
         session.add(ScheduledRun(script_id="hello", run_at=run_at - timedelta(days=1)))
         await session.commit()
+    await scheduler.load()
     html = (await panel.client.get(f"{PREFIX}/")).text
     assert f'<time datetime="{run_at.isoformat()}">' in card(html, "backup")
     # Overdue one-time runs are not the next run.
