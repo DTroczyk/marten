@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 11:41+0000\n"
+"POT-Creation-Date: 2026-12-14 12:06+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -63,6 +63,55 @@ msgstr ""
 
 #: src/marten/web/templates/_labels.html
 msgid "Local"
+msgstr ""
+
+#: src/marten/web/templates/_labels.html
+msgid "This field is required."
+msgstr ""
+
+#: src/marten/web/templates/_labels.html
+msgid "Tick the box or leave it empty."
+msgstr ""
+
+#: src/marten/web/templates/_labels.html
+msgid "Enter a number, for example 3 or 2.5."
+msgstr ""
+
+#: src/marten/web/templates/_labels.html
+msgid "This number is too large."
+msgstr ""
+
+#: src/marten/web/templates/_labels.html
+msgid "Remove the NUL characters."
+msgstr ""
+
+#: src/marten/web/templates/_labels.html
+msgid "Choose one of the options."
+msgstr ""
+
+#: src/marten/web/templates/_labels.html
+msgid "This value is not valid."
+msgstr ""
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid "The run could not be started: %(reason)s"
+msgstr ""
+
+#: src/marten/web/templates/_run_form.html
+msgid "The run was not started. Check the fields below."
+msgstr ""
+
+#: src/marten/web/templates/_run_form.html
+msgid "(none)"
+msgstr ""
+
+#: src/marten/web/templates/_run_form.html
+msgid "Choose…"
+msgstr ""
+
+#: src/marten/web/templates/_run_form.html
+msgid "Run now"
 msgstr ""
 
 #: src/marten/web/templates/_runs.html
@@ -223,6 +272,10 @@ msgstr ""
 
 #: src/marten/web/templates/script.html
 msgid "This script cannot run until its script.yaml is fixed:"
+msgstr ""
+
+#: src/marten/web/templates/script.html
+msgid "Start a run"
 msgstr ""
 
 #: src/marten/web/templates/script.html

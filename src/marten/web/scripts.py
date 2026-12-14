@@ -1,4 +1,4 @@
-"""Script list (the start page) and script detail (spec §8).
+"""Script list (the start page), script detail and its run form (spec §8).
 
 Both pages poll a fragment of themselves with htmx, so run statuses stay current without
 reloading the page. Fragments live under ``/partials`` so they cannot clash with script ids.
@@ -10,16 +10,20 @@ from datetime import datetime
 
 from fastapi import APIRouter, Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.responses import Response
+from starlette.responses import RedirectResponse, Response
 
 from marten.config import Settings
 from marten.db.engine import DbSession
-from marten.db.models import Run
+from marten.db.models import Run, RunTrigger
 from marten.db.queries import latest_runs, next_one_time_runs, recent_runs
 from marten.db.types import utcnow
 from marten.manifest import ManifestRegistry, ScriptEntry
+from marten.runner.errors import RunStartError
+from marten.runner.params import InvalidParamsError, parse_form_params
+from marten.runner.service import RunService
 from marten.scheduler.cron import next_fire_time
 from marten.web.rendering import render
+from marten.web.run_form import FormField, form_fields, submitted_params
 from marten.web.urls import url_path
 
 RECENT_RUNS_PER_SCRIPT = 20
@@ -116,24 +120,83 @@ async def _runs_context(
     }
 
 
-@router.get("/scripts/{script_id}", name="script_detail")
-async def script_detail(request: Request, script_id: str, session: DbSession) -> Response:
-    """Description, target, schedule and recent runs of a script, or its manifest errors."""
-    entry = _registry(request).get(script_id)
-    if entry is None:
-        return render(request, "not_found.html", status_code=404)
+async def _detail_page(
+    request: Request,
+    session: AsyncSession,
+    entry: ScriptEntry,
+    *,
+    fields: list[FormField] | None = None,
+    start_error: str | None = None,
+    status_code: int = 200,
+) -> Response:
+    """Render the script detail page; the run form shows ``fields``, by default the
+    manifest defaults, and ``start_error`` above them."""
     settings = _settings(request)
     now = utcnow()
-    one_time = (await next_one_time_runs(session, now, script_id=script_id)).get(script_id)
+    one_time = (await next_one_time_runs(session, now, script_id=entry.id)).get(entry.id)
+    if fields is None:
+        fields = form_fields(entry.manifest) if entry.manifest is not None else []
     context = {
         "entry": entry,
         "name": entry.manifest.name if entry.manifest else entry.id,
         "next_run": next_scheduled_run(entry, settings, now, one_time),
         "timezone": settings.tz,
         "section": "scripts",
-        **await _runs_context(request, session, script_id),
+        "fields": fields,
+        "start_error": start_error,
+        **await _runs_context(request, session, entry.id),
     }
-    return render(request, "script.html", context)
+    return render(request, "script.html", context, status_code=status_code)
+
+
+@router.get("/scripts/{script_id}", name="script_detail")
+async def script_detail(request: Request, script_id: str, session: DbSession) -> Response:
+    """Description, target, schedule, run form and recent runs of a script, or its manifest
+    errors."""
+    entry = _registry(request).get(script_id)
+    if entry is None:
+        return render(request, "not_found.html", status_code=404)
+    return await _detail_page(request, session, entry)
+
+
+@router.post("/scripts/{script_id}/run", name="script_run")
+async def start_manual_run(request: Request, script_id: str, session: DbSession) -> Response:
+    """Start a manual run with the submitted parameters and go to its page (303).
+
+    A run that the concurrency policy skips is shown too: its page explains why. Invalid
+    values show the form again with the submitted values and an error next to each field
+    (422); a run that cannot start shows the reason above the form (409).
+    """
+    entry = _registry(request).get(script_id)
+    if entry is None:
+        return render(request, "not_found.html", status_code=404)
+    manifest = entry.manifest
+    if manifest is None:
+        return await _detail_page(request, session, entry, status_code=409)
+    submitted = submitted_params(await request.form())
+    runs: RunService = request.app.state.runs
+    try:
+        params = parse_form_params(manifest, submitted)
+        run_id = await runs.start_run(script_id, RunTrigger.MANUAL, params)
+    except InvalidParamsError as exc:
+        fields = form_fields(manifest, submitted, exc.errors)
+        names = {field.param.name for field in fields}
+        # Errors without a field mean the manifest changed while the run was being started.
+        unshown = any(error.name not in names for error in exc.errors)
+        return await _detail_page(
+            request,
+            session,
+            entry,
+            fields=fields,
+            start_error=str(exc) if unshown else None,
+            status_code=422,
+        )
+    except RunStartError as exc:
+        fields = form_fields(manifest, submitted)
+        return await _detail_page(
+            request, session, entry, fields=fields, start_error=str(exc), status_code=409
+        )
+    return RedirectResponse(url_path(request, "run_detail", run_id=run_id), status_code=303)
 
 
 @router.get("/partials/scripts/{script_id}/runs", name="script_runs_fragment")

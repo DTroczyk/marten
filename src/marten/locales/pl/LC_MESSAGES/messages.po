@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 11:41+0000\n"
+"POT-Creation-Date: 2026-12-14 12:06+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -65,6 +65,55 @@ msgstr "Webhook"
 #: src/marten/web/templates/_labels.html
 msgid "Local"
 msgstr "Lokalnie"
+
+#: src/marten/web/templates/_labels.html
+msgid "This field is required."
+msgstr "To pole jest wymagane."
+
+#: src/marten/web/templates/_labels.html
+msgid "Tick the box or leave it empty."
+msgstr "Zaznacz pole albo zostaw je puste."
+
+#: src/marten/web/templates/_labels.html
+msgid "Enter a number, for example 3 or 2.5."
+msgstr "Wpisz liczbę, na przykład 3 lub 2.5."
+
+#: src/marten/web/templates/_labels.html
+msgid "This number is too large."
+msgstr "Ta liczba jest za duża."
+
+#: src/marten/web/templates/_labels.html
+msgid "Remove the NUL characters."
+msgstr "Usuń znaki NUL."
+
+#: src/marten/web/templates/_labels.html
+msgid "Choose one of the options."
+msgstr "Wybierz jedną z opcji."
+
+#: src/marten/web/templates/_labels.html
+msgid "This value is not valid."
+msgstr "Ta wartość jest nieprawidłowa."
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid "The run could not be started: %(reason)s"
+msgstr "Nie udało się uruchomić skryptu: %(reason)s"
+
+#: src/marten/web/templates/_run_form.html
+msgid "The run was not started. Check the fields below."
+msgstr "Skrypt nie został uruchomiony. Sprawdź pola poniżej."
+
+#: src/marten/web/templates/_run_form.html
+msgid "(none)"
+msgstr "(brak)"
+
+#: src/marten/web/templates/_run_form.html
+msgid "Choose…"
+msgstr "Wybierz…"
+
+#: src/marten/web/templates/_run_form.html
+msgid "Run now"
+msgstr "Uruchom teraz"
 
 #: src/marten/web/templates/_runs.html
 msgid "Run"
@@ -231,6 +280,10 @@ msgid "This script cannot run until its script.yaml is fixed:"
 msgstr ""
 "Tego skryptu nie można uruchomić, dopóki jego plik script.yaml nie "
 "zostanie poprawiony:"
+
+#: src/marten/web/templates/script.html
+msgid "Start a run"
+msgstr "Uruchom skrypt"
 
 #: src/marten/web/templates/script.html
 msgid "Recent runs"

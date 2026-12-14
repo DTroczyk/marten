@@ -135,6 +135,8 @@ Host names follow `[a-z][a-z0-9_-]*`; `local` is reserved. Unknown fields are re
 
 Parameter types: `text`, `textarea`, `number`, `checkbox`, `select` (with `options`). Each parameter has `name` (`[a-z][a-z0-9_]*`), `label`, `type`, optional `required`, `default`, `help`.
 
+Parameter values are checked the same way for every trigger, and every problem is reported at once (in the run form, next to its field). A parameter without a value takes its `default`; an optional parameter with neither, or with blank text, gets an empty value (a checkbox: `false`). A required parameter must have a non-blank value, and a required checkbox must be checked. A `number` is an integer or a decimal written with `.` (`3`, `-2`, `2.5`, `1e3`); infinite values are rejected. A `select` value must be one of its `options`. Text must not contain NUL characters. In the run form an unchecked checkbox is `false` whatever its default, an empty number field has no value and line breaks in a `textarea` are sent as `\n`.
+
 Invalid manifests do not crash the app: the script is listed with its validation errors and cannot be run.
 
 ### Environment passed to scripts

@@ -27,3 +27,14 @@
 {% macro timestamp(value, width="medium") -%}
 <time datetime="{{ value.isoformat() }}">{{ value | datetime(width) }}</time>
 {%- endmacro %}
+
+{% macro param_error(code) -%}
+{{ {
+  "required": _("This field is required."),
+  "not_boolean": _("Tick the box or leave it empty."),
+  "not_number": _("Enter a number, for example 3 or 2.5."),
+  "not_finite": _("This number is too large."),
+  "nul_character": _("Remove the NUL characters."),
+  "not_an_option": _("Choose one of the options."),
+}.get(code.value, _("This value is not valid.")) }}
+{%- endmacro %}

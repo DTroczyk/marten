@@ -37,6 +37,12 @@
   </ul>
   {% endif %}
 </article>
+{% if manifest %}
+<section>
+  <h2>{{ _("Start a run") }}</h2>
+  {% include "_run_form.html" %}
+</section>
+{% endif %}
 <section>
   <h2>{{ _("Recent runs") }}</h2>
   {% include "_runs.html" %}
