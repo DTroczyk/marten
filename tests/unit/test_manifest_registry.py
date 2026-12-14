@@ -50,6 +50,16 @@ async def test_reload_loads_entries_and_notifies(tmp_path: Path) -> None:
     assert counter.calls == 1
 
 
+async def test_unsubscribed_callback_is_not_called(tmp_path: Path) -> None:
+    registry = ManifestRegistry(tmp_path, set())
+    counter = Counter()
+    registry.subscribe(counter)
+    registry.unsubscribe(counter)
+    registry.unsubscribe(counter)  # unsubscribing twice is harmless
+    await registry.reload()
+    assert counter.calls == 0
+
+
 async def test_no_change_means_no_reload(tmp_path: Path) -> None:
     add_script(tmp_path, "demo")
     registry = ManifestRegistry(tmp_path, set())

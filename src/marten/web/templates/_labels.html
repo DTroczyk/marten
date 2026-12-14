@@ -39,3 +39,27 @@
   "too_long": _("This value is too long: at most %(size)s KiB.", size=max_kib),
 }.get(code.value, _("This value is not valid.")) }}
 {%- endmacro %}
+
+{% macro when_error(code, max_years) -%}
+{{ {
+  "required": _("This field is required."),
+  "invalid_date": _("Enter a date, for example 2026-12-24."),
+  "invalid_time": _("Enter a time, for example 14:30."),
+  "out_of_range": ngettext("Enter a date within the next %(num)s year.", "Enter a date within the next %(num)s years.", max_years),
+  "past": _("Choose a time in the future."),
+}[code.value] }}
+{%- endmacro %}
+
+{% macro skip_reason(run) -%}
+{%- if run.reason == "missed" -%}
+{{ _("Marten was not running at the scheduled time.") }}
+{%- elif run.reason == "late" -%}
+{{ _("The scheduler could not start the run on time.") }}
+{%- elif run.reason == "internal" -%}
+{{ _("An internal error stopped the run; see the app log.") }}
+{%- elif run.reason == "unknown" -%}
+{{ _("No reason was recorded.") }}
+{%- else -%}
+{{ _("The run could not be started: %(reason)s", reason=run.detail) }}
+{%- endif -%}
+{%- endmacro %}

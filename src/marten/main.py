@@ -19,6 +19,7 @@ from marten.manifest import ManifestRegistry
 from marten.runner.hosts import hosts_from_settings
 from marten.runner.secrets import SECRETS_FILE, SecretsEnvProvider
 from marten.runner.service import RunService
+from marten.scheduler.service import Scheduler
 from marten.web import health, language, login, scripts
 from marten.web import runs as run_pages
 from marten.web.errors import UnhandledErrorMiddleware
@@ -64,7 +65,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await runs.start()
             app.state.runs = runs
             try:
-                yield
+                scheduler = Scheduler(
+                    sessionmaker=app.state.db_sessionmaker,
+                    registry=registry,
+                    runs=runs,
+                    timezone=settings.timezone,
+                )
+                await scheduler.start()
+                app.state.scheduler = scheduler
+                try:
+                    yield
+                finally:
+                    # No scheduled run may start while the run service shuts down.
+                    await scheduler.stop()
             finally:
                 await runs.aclose()
     finally:

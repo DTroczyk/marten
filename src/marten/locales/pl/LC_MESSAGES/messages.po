@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 15:18+0000\n"
+"POT-Creation-Date: 2026-12-14 15:56+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -99,16 +99,99 @@ msgstr "Ta wartość jest za długa: najwyżej %(size)s KiB."
 msgid "This value is not valid."
 msgstr "Ta wartość jest nieprawidłowa."
 
-#: src/marten/web/templates/_run_form.html
-msgid "The run was not started. Check the fields below."
-msgstr "Skrypt nie został uruchomiony. Sprawdź pola poniżej."
+#: src/marten/web/templates/_labels.html
+msgid "Enter a date, for example 2026-12-24."
+msgstr "Podaj datę, na przykład 2026-12-24."
 
-#: src/marten/web/templates/_run_form.html
+#: src/marten/web/templates/_labels.html
+msgid "Enter a time, for example 14:30."
+msgstr "Podaj godzinę, na przykład 14:30."
+
+#: src/marten/web/templates/_labels.html
+#, python-format
+msgid "Enter a date within the next %(num)s year."
+msgid_plural "Enter a date within the next %(num)s years."
+msgstr[0] "Podaj datę nie późniejszą niż za %(num)s rok."
+msgstr[1] "Podaj datę nie późniejszą niż za %(num)s lata."
+msgstr[2] "Podaj datę nie późniejszą niż za %(num)s lat."
+
+#: src/marten/web/templates/_labels.html
+msgid "Choose a time in the future."
+msgstr "Wybierz czas w przyszłości."
+
+#: src/marten/web/templates/_labels.html
+msgid "Marten was not running at the scheduled time."
+msgstr "Marten nie działał w zaplanowanym czasie."
+
+#: src/marten/web/templates/_labels.html
+msgid "The scheduler could not start the run on time."
+msgstr "Harmonogram nie zdążył uruchomić skryptu na czas."
+
+#: src/marten/web/templates/_labels.html
+msgid "An internal error stopped the run; see the app log."
+msgstr "Uruchomienie przerwał błąd wewnętrzny; szczegóły w logu aplikacji."
+
+#: src/marten/web/templates/_labels.html
+msgid "No reason was recorded."
+msgstr "Nie zapisano powodu."
+
+#: src/marten/web/templates/_labels.html
+#: src/marten/web/templates/_param_fields.html
+#, python-format
+msgid "The run could not be started: %(reason)s"
+msgstr "Nie udało się uruchomić skryptu: %(reason)s"
+
+#: src/marten/web/templates/_one_time_runs.html
+msgid "The run was not scheduled. Check the fields below."
+msgstr "Uruchomienie nie zostało zaplanowane. Sprawdź pola poniżej."
+
+#: src/marten/web/templates/_one_time_runs.html
+msgid "Date"
+msgstr "Data"
+
+#: src/marten/web/templates/_one_time_runs.html
+msgid "Time"
+msgstr "Godzina"
+
+#: src/marten/web/templates/_one_time_runs.html
+#, python-format
+msgid "Time zone %(name)s."
+msgstr "Strefa czasowa %(name)s."
+
+#: src/marten/web/templates/_one_time_runs.html
+msgid "Schedule the run"
+msgstr "Zaplanuj uruchomienie"
+
+#: src/marten/web/templates/_one_time_runs.html
+msgid "Pending one-time runs"
+msgstr "Zaplanowane jednorazowe uruchomienia"
+
+#: src/marten/web/templates/_one_time_runs.html
+msgid ""
+"The one-time run was not cancelled: it has already started, was skipped "
+"or was cancelled."
+msgstr ""
+"Jednorazowe uruchomienie nie zostało anulowane: już się rozpoczęło, "
+"zostało pominięte albo anulowane."
+
+#: src/marten/web/templates/_one_time_runs.html
+msgid "Cancel"
+msgstr "Anuluj"
+
+#: src/marten/web/templates/_one_time_runs.html
+msgid "No one-time runs are scheduled."
+msgstr "Brak zaplanowanych jednorazowych uruchomień."
+
+#: src/marten/web/templates/_one_time_runs.html
+msgid "Skipped one-time runs"
+msgstr "Pominięte jednorazowe uruchomienia"
+
+#: src/marten/web/templates/_param_fields.html
 #, python-format
 msgid "These secrets are missing from secrets.env: %(names)s."
 msgstr "Brakuje tych sekretów w pliku secrets.env: %(names)s."
 
-#: src/marten/web/templates/_run_form.html
+#: src/marten/web/templates/_param_fields.html
 #, python-format
 msgid ""
 "These secrets are shorter than %(num)s character, so they cannot be "
@@ -126,7 +209,7 @@ msgstr[2] ""
 "Te sekrety są krótsze niż %(num)s znaków, więc nie można ich ukryć w "
 "logu: %(names)s."
 
-#: src/marten/web/templates/_run_form.html
+#: src/marten/web/templates/_param_fields.html
 #, python-format
 msgid ""
 "These secret names are reserved for variables set by Marten; rename them:"
@@ -135,16 +218,16 @@ msgstr ""
 "Te nazwy sekretów są zarezerwowane dla zmiennych ustawianych przez "
 "Martena; zmień je: %(names)s."
 
-#: src/marten/web/templates/_run_form.html
+#: src/marten/web/templates/_param_fields.html
 #, python-format
 msgid "Running scripts on %(target)s is not supported yet."
 msgstr "Uruchamianie skryptów na %(target)s nie jest jeszcze obsługiwane."
 
-#: src/marten/web/templates/_run_form.html
+#: src/marten/web/templates/_param_fields.html
 msgid "Marten is shutting down. Try again in a moment."
 msgstr "Marten się wyłącza. Spróbuj ponownie za chwilę."
 
-#: src/marten/web/templates/_run_form.html
+#: src/marten/web/templates/_param_fields.html
 #, python-format
 msgid ""
 "The script has no parameters named %(names)s any more. Reload the page "
@@ -153,23 +236,22 @@ msgstr ""
 "Skrypt nie ma już parametrów o nazwach %(names)s. Odśwież stronę i "
 "spróbuj ponownie."
 
-#: src/marten/web/templates/_run_form.html
+#: src/marten/web/templates/_param_fields.html
 #, python-format
 msgid "The values are too long together: at most %(size)s KiB."
 msgstr "Wartości są razem za długie: najwyżej %(size)s KiB."
 
-#: src/marten/web/templates/_run_form.html
-#, python-format
-msgid "The run could not be started: %(reason)s"
-msgstr "Nie udało się uruchomić skryptu: %(reason)s"
-
-#: src/marten/web/templates/_run_form.html
+#: src/marten/web/templates/_param_fields.html
 msgid "(none)"
 msgstr "(brak)"
 
-#: src/marten/web/templates/_run_form.html
+#: src/marten/web/templates/_param_fields.html
 msgid "Choose…"
 msgstr "Wybierz…"
+
+#: src/marten/web/templates/_run_form.html
+msgid "The run was not started. Check the fields below."
+msgstr "Skrypt nie został uruchomiony. Sprawdź pola poniżej."
 
 #: src/marten/web/templates/_run_form.html
 msgid "Run now"
@@ -344,6 +426,10 @@ msgstr ""
 #: src/marten/web/templates/script.html
 msgid "Start a run"
 msgstr "Uruchom skrypt"
+
+#: src/marten/web/templates/script.html
+msgid "One-time runs"
+msgstr "Jednorazowe uruchomienia"
 
 #: src/marten/web/templates/script.html
 msgid "Recent runs"

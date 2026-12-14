@@ -1,68 +1,11 @@
-{#- The run form of a script: one field per manifest parameter. Labels and help come from
-    script.yaml and are shown as written. -#}
-{% from "_labels.html" import param_error with context %}
+{#- The run form of a script: one field per manifest parameter. -#}
+{% from "_param_fields.html" import param_fields, form_problems with context %}
 <form method="post" action="{{ url_path('script_run', script_id=entry.id) }}" class="run-form">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   {% if fields | selectattr("error") | list %}
   <p class="error" role="alert">{{ _("The run was not started. Check the fields below.") }}</p>
   {% endif %}
-  {% for problem in problems %}
-  <p class="error" role="alert">
-    {%- if problem.kind == "missing_secrets" %}
-    {{ _("These secrets are missing from secrets.env: %(names)s.", names=problem.subject) }}
-    {%- elif problem.kind == "unmaskable_secrets" %}
-    {{ ngettext("These secrets are shorter than %(num)s character, so they cannot be masked in the log: %(names)s.", "These secrets are shorter than %(num)s characters, so they cannot be masked in the log: %(names)s.", problem.number, names=problem.subject) }}
-    {%- elif problem.kind == "reserved_secrets" %}
-    {{ _("These secret names are reserved for variables set by Marten; rename them: %(names)s.", names=problem.subject) }}
-    {%- elif problem.kind == "unsupported_target" %}
-    {{ _("Running scripts on %(target)s is not supported yet.", target=problem.subject) }}
-    {%- elif problem.kind == "shutting_down" %}
-    {{ _("Marten is shutting down. Try again in a moment.") }}
-    {%- elif problem.kind == "unknown_params" %}
-    {{ _("The script has no parameters named %(names)s any more. Reload the page and try again.", names=problem.subject) }}
-    {%- elif problem.kind == "params_too_long" %}
-    {{ _("The values are too long together: at most %(size)s KiB.", size=problem.number) }}
-    {%- else %}
-    {{ _("The run could not be started: %(reason)s", reason=problem.detail) }}
-    {%- endif %}
-  </p>
-  {% endfor %}
-  {% for field in fields %}
-  {% set param = field.param %}
-  {% set id = "param-" ~ param.name %}
-  {% set described = ([id ~ "-error"] if field.error else []) + ([id ~ "-help"] if param.help else []) %}
-  {% set attributes %} id="{{ id }}" name="param.{{ param.name }}"{% if param.required %} required{% endif %}{% if field.error %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}{% endset %}
-  {% if param.type == "checkbox" %}
-  <label for="{{ id }}">
-    <input type="checkbox"{{ attributes }} value="true"{% if field.checked %} checked{% endif %}>
-    {{ param.label }}
-  </label>
-  {% else %}
-  <label for="{{ id }}">{{ param.label }}</label>
-  {% if param.type == "textarea" %}
-  <textarea{{ attributes }} maxlength="{{ max_value_kib * 1024 }}" rows="4">
-{{ field.value }}</textarea>
-  {% elif param.type == "select" %}
-  <select{{ attributes }}>
-    {% if not param.required or param.default is none %}
-    <option value=""{% if not field.value %} selected{% endif %}>{{ _("(none)") if not param.required else _("Choose…") }}</option>
-    {% endif %}
-    {% for option in param.options %}
-    <option value="{{ option }}"{% if option == field.value %} selected{% endif %}>{{ option }}</option>
-    {% endfor %}
-  </select>
-  {% elif param.type == "number" %}
-  <input type="number" step="any" inputmode="decimal"{{ attributes }} value="{{ field.value }}">
-  {% else %}
-  <input type="text"{{ attributes }} maxlength="{{ max_value_kib * 1024 }}" value="{{ field.value }}">
-  {% endif %}
-  {% endif %}
-  {% if field.error %}
-  <small id="{{ id }}-error" class="error">{{ param_error(field.error, max_value_kib) }}</small>
-  {% endif %}
-  {% if param.help %}
-  <small id="{{ id }}-help" class="help">{{ param.help }}</small>
-  {% endif %}
-  {% endfor %}
+  {{ form_problems(problems) }}
+  {{ param_fields(fields, "param-", max_value_kib) }}
   <button type="submit">{{ _("Run now") }}</button>
 </form>

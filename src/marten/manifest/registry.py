@@ -61,6 +61,11 @@ class ManifestRegistry:
         """Call ``callback`` after every reload; its errors are logged, not raised."""
         self._subscribers.append(callback)
 
+    def unsubscribe(self, callback: Subscriber) -> None:
+        """Stop calling ``callback``; does nothing if it is not subscribed."""
+        if callback in self._subscribers:
+            self._subscribers.remove(callback)
+
     async def reload(self) -> None:
         """Scan the scripts folder again and notify subscribers.
 
