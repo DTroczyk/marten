@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}{{ name }} · Marten{% endblock %}
+{% block content %}
+{% from "_labels.html" import run_target, timestamp with context %}
+{% set manifest = entry.manifest %}
+<article>
+  <hgroup>
+    <h1>{{ name }}</h1>
+    <p><code>{{ entry.id }}</code></p>
+  </hgroup>
+  {% if manifest %}
+  {% if manifest.description %}
+  <p class="description">{{ manifest.description }}</p>
+  {% endif %}
+  <dl class="facts">
+    <dt>{{ _("Target") }}</dt>
+    <dd>{{ run_target(manifest.run.target) }}</dd>
+    <dt>{{ _("Schedule") }}</dt>
+    <dd>
+      {% if manifest.schedule.cron %}
+      <code>{{ manifest.schedule.cron }}</code>
+      <small>({{ _("time zone %(name)s", name=timezone) }})</small>
+      {% else %}
+      {{ _("Manual runs only") }}
+      {% endif %}
+    </dd>
+    <dt>{{ _("Next run") }}</dt>
+    <dd>{% if next_run %}{{ timestamp(next_run) }}{% else %}{{ _("Not scheduled") }}{% endif %}</dd>
+  </dl>
+  {% else %}
+  <p><span class="badge badge-invalid">{{ _("Invalid manifest") }}</span></p>
+  <p>{{ _("This script cannot run until its script.yaml is fixed:") }}</p>
+  <ul class="manifest-errors">
+    {% for error in entry.errors %}
+    <li>{% if error.location %}<code>{{ error.location }}</code>: {% endif %}{{ error.message }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</article>
+<section>
+  <h2>{{ _("Recent runs") }}</h2>
+  {% include "_runs.html" %}
+</section>
+{% endblock %}

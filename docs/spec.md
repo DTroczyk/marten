@@ -124,7 +124,7 @@ keep_runs: 5
 | `run.target` | yes | | `local` or the name of a configured host; the host set up with `SSH_*` is named `host` (§11) |
 | `run.command` | yes | | local: path relative to the folder; host: full command line |
 | `params` | no | `[]` | list, see below |
-| `schedule.cron` | no | `null` | 5-field cron, evaluated in the configured timezone |
+| `schedule.cron` | no | `null` | 5-field cron, evaluated in the configured timezone. On a daylight saving change, a local time that is skipped fires later by the length of the gap (02:30 fires at 03:30) and a local time that repeats fires once, at its first occurrence, unless the hour field is `*`: such expressions follow real time and also fire in the repeated hour (`*/15 * * * *` keeps firing every 15 minutes) |
 | `timeout` | no | `1h` | duration: `30s`, `15m`, `2h` |
 | `keep_runs` | no | `KEEP_RUNS_DEFAULT` | 1–100 |
 | `concurrency` | no | `skip` | `skip` or `queue` |

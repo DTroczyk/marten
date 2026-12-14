@@ -1,0 +1,36 @@
+{#- Recent runs, polled for changes; context: runs, show_script, poll_url -#}
+{% from "_labels.html" import run_status, run_trigger, timestamp with context %}
+<div class="runs" hx-get="{{ poll_url }}" hx-trigger="every 15s" hx-swap="outerHTML">
+  {% if runs %}
+  <div class="overflow-auto">
+    <table class="striped">
+      <thead>
+        <tr>
+          <th scope="col">{{ _("Run") }}</th>
+          {% if show_script %}<th scope="col">{{ _("Script") }}</th>{% endif %}
+          <th scope="col">{{ _("Status") }}</th>
+          <th scope="col">{{ _("Trigger") }}</th>
+          <th scope="col">{{ _("Started") }}</th>
+          <th scope="col">{{ _("Duration") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for run in runs %}
+        <tr>
+          <td><a href="{{ url_path('run_detail', run_id=run.id) }}">#{{ run.id }}</a></td>
+          {% if show_script %}
+          <td><a href="{{ url_path('script_detail', script_id=run.script_id) }}">{{ run.script_id }}</a></td>
+          {% endif %}
+          <td class="status-{{ run.status.value }}">{{ run_status(run.status) }}</td>
+          <td>{{ run_trigger(run.trigger) }}</td>
+          <td>{% if run.started_at %}{{ timestamp(run.started_at, "short") }}{% else %}—{% endif %}</td>
+          <td>{% if run.duration_ms is not none %}{{ run.duration_ms | duration }}{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>{{ _("No runs yet.") }}</p>
+  {% endif %}
+</div>

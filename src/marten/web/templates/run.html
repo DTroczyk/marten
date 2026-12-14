@@ -1,33 +1,19 @@
 {% extends "base.html" %}
 {% block title %}{{ _("Run %(id)s", id=run.id) }} · Marten{% endblock %}
 {% block content %}
-{% set status_labels = {
-  "queued": _("Queued"),
-  "running": _("Running"),
-  "succeeded": _("Succeeded"),
-  "failed": _("Failed"),
-  "timed_out": _("Timed out"),
-  "skipped": _("Skipped"),
-  "interrupted": _("Interrupted"),
-} %}
-{% set trigger_labels = {
-  "manual": _("Manual"),
-  "cron": _("Schedule"),
-  "once": _("One-time"),
-  "webhook": _("Webhook"),
-} %}
+{% from "_labels.html" import run_status, run_trigger, timestamp with context %}
 <article>
   <hgroup>
     <h1>{{ _("Run %(id)s", id=run.id) }}</h1>
-    <p>{{ run.script_id }}</p>
+    <p><a href="{{ url_path('script_detail', script_id=run.script_id) }}">{{ run.script_id }}</a></p>
   </hgroup>
-  <dl class="run-facts">
+  <dl class="facts">
     <dt>{{ _("Status") }}</dt>
-    <dd class="status-{{ run.status.value }}">{{ status_labels[run.status.value] }}</dd>
+    <dd class="status-{{ run.status.value }}">{{ run_status(run.status) }}</dd>
     <dt>{{ _("Trigger") }}</dt>
-    <dd>{{ trigger_labels[run.trigger.value] }}</dd>
+    <dd>{{ run_trigger(run.trigger) }}</dd>
     <dt>{{ _("Started") }}</dt>
-    <dd>{% if run.started_at %}{{ run.started_at | datetime }}{% else %}—{% endif %}</dd>
+    <dd>{% if run.started_at %}{{ timestamp(run.started_at) }}{% else %}—{% endif %}</dd>
     <dt>{{ _("Duration") }}</dt>
     <dd>{% if run.duration_ms is not none %}{{ run.duration_ms | duration }}{% else %}—{% endif %}</dd>
     <dt>{{ _("Exit code") }}</dt>

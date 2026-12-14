@@ -162,7 +162,7 @@ async def test_successful_login_signs_in_with_a_new_csrf_token(
         assert set_cookie(response, LOGIN_FORM_COOKIE)["max-age"] == "0"
         home = await client.get("/")
     assert home.status_code == 200
-    assert "Signed in" in home.text
+    assert "Sign out" in home.text
     signed_in_token = csrf_token_in(home.text)
     assert signed_in_token != anonymous_token
     assert f'"X-CSRF-Token": "{signed_in_token}"' in home.text

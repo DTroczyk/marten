@@ -1,0 +1,29 @@
+{#- Translated labels of stored values; import with context: {% from "_labels.html" import run_status with context %} -#}
+{% macro run_status(status) -%}
+{{ {
+  "queued": _("Queued"),
+  "running": _("Running"),
+  "succeeded": _("Succeeded"),
+  "failed": _("Failed"),
+  "timed_out": _("Timed out"),
+  "skipped": _("Skipped"),
+  "interrupted": _("Interrupted"),
+}[status.value] }}
+{%- endmacro %}
+
+{% macro run_trigger(trigger) -%}
+{{ {
+  "manual": _("Manual"),
+  "cron": _("Schedule"),
+  "once": _("One-time"),
+  "webhook": _("Webhook"),
+}[trigger.value] }}
+{%- endmacro %}
+
+{% macro run_target(target) -%}
+{% if target == "local" %}{{ _("Local") }}{% else %}{{ target }}{% endif %}
+{%- endmacro %}
+
+{% macro timestamp(value, width="medium") -%}
+<time datetime="{{ value.isoformat() }}">{{ value | datetime(width) }}</time>
+{%- endmacro %}

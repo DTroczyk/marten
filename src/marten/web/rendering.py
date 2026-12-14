@@ -57,7 +57,8 @@ def render(
     """Render template ``name`` in the request's language.
 
     The page gets the CSRF token of ``session`` (default: the request's), the active
-    localization and what the language switcher needs.
+    localization, what the language switcher needs and whether to show the navigation
+    (``signed_in``: the request passed authentication).
     """
     if session is None:
         sessions: SessionManager = request.app.state.sessions
@@ -66,6 +67,7 @@ def render(
     templates: Jinja2Templates = request.app.state.templates
     full_context = {
         "csrf_token": session.csrf_token if session else "",
+        "signed_in": hasattr(request.state, "identity"),
         "localization": i18n.for_request(request),
         "language_options": i18n.options,
         "current_path": _current_path(request),

@@ -103,7 +103,7 @@ async def test_home_page_is_translated(lang_env: pytest.MonkeyPatch) -> None:
         client.cookies.set(LANGUAGE_COOKIE, "pl")
         response = await client.get("/")
     assert '<html lang="pl">' in response.text
-    assert "Zalogowano." in response.text
+    assert "<h1>Skrypty</h1>" in response.text
     assert ">Wyloguj</button>" in response.text
 
 
@@ -219,7 +219,7 @@ async def test_switcher_under_base_path_for_signed_in_user(lang_env: pytest.Monk
         assert cookie["path"] == "/marten"
         assert "secure" in cookie
         page = await client.get("/marten/")
-    assert "Zalogowano." in page.text
+    assert "<h1>Skrypty</h1>" in page.text
 
 
 async def test_expired_login_form_message_is_translated(lang_env: pytest.MonkeyPatch) -> None:

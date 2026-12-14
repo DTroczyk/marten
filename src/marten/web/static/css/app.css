@@ -25,13 +25,13 @@
   font-size: inherit;
 }
 
-.run-facts {
+.facts {
   display: grid;
   grid-template-columns: max-content 1fr;
   gap: 0.25rem 1rem;
 }
 
-.run-facts dd {
+.facts dd {
   margin: 0;
 }
 
@@ -52,4 +52,90 @@
   font-size: 0.8125rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.facts dt {
+  color: var(--pico-muted-color);
+}
+
+/* Navigation: wraps instead of overflowing on narrow screens. */
+.site-nav {
+  flex-wrap: wrap;
+}
+
+.site-nav .brand {
+  font-weight: bold;
+  text-decoration: none;
+}
+
+.site-nav [aria-current="page"] {
+  font-weight: bold;
+  text-decoration: underline;
+}
+
+.site-nav form {
+  margin: 0;
+}
+
+.site-nav button {
+  width: auto;
+  margin: 0;
+  padding: 0.25rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+/* Script list: one card per row on phones, a grid on wider screens. */
+.cards {
+  display: grid;
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+}
+
+.cards > li {
+  margin: 0;
+  list-style: none;
+}
+
+.cards article {
+  height: 100%;
+  margin: 0;
+}
+
+@media (min-width: 768px) {
+  .cards {
+    grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+  }
+}
+
+.card-title {
+  margin-bottom: 0.5rem;
+  font-size: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.description {
+  white-space: pre-line;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0.125rem 0.5rem;
+  border-radius: var(--pico-border-radius);
+  font-size: 0.75rem;
+  font-weight: normal;
+  vertical-align: middle;
+}
+
+.badge-invalid {
+  background: var(--pico-del-color);
+  color: var(--pico-primary-inverse);
+}
+
+.manifest-errors {
+  overflow-wrap: anywhere;
+}
+
+.runs td {
+  white-space: nowrap;
 }

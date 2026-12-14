@@ -4,11 +4,33 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
+  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false}'>
   <title>{% block title %}Marten{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_path('static', path='vendor/pico/pico.min.css') }}">
   <link rel="stylesheet" href="{{ url_path('static', path='css/app.css') }}">
+  <script src="{{ url_path('static', path='vendor/htmx/htmx.min.js') }}" defer></script>
 </head>
 <body{% if csrf_token %} hx-headers='{{ {"X-CSRF-Token": csrf_token} | tojson }}'{% endif %}>
+  {% if signed_in %}
+  {% set section = section | default("") %}
+  <header class="container">
+    <nav class="site-nav" aria-label="{{ _('Main navigation') }}">
+      <ul>
+        <li><a href="{{ url_path('home') }}" class="brand">Marten</a></li>
+      </ul>
+      <ul>
+        <li><a href="{{ url_path('home') }}"{% if section == "scripts" %} aria-current="page"{% endif %}>{{ _("Scripts") }}</a></li>
+        <li><a href="{{ url_path('run_list') }}"{% if section == "runs" %} aria-current="page"{% endif %}>{{ _("Runs") }}</a></li>
+        <li>
+          <form method="post" action="{{ url_path('logout') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="secondary outline">{{ _("Sign out") }}</button>
+          </form>
+        </li>
+      </ul>
+    </nav>
+  </header>
+  {% endif %}
   <main class="container">
     {% block content %}{% endblock %}
   </main>
