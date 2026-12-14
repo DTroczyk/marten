@@ -327,7 +327,9 @@ async def test_tampered_session_is_rejected(auth_env: pytest.MonkeyPatch) -> Non
         await sign_in(client)
         cookie = client.cookies[SESSION_COOKIE]
         client.cookies.clear()
-        tampered = cookie[:-1] + ("A" if cookie[-1] != "A" else "B")
+        # Change the first signature character: the last one may only carry padding bits.
+        payload, signature = cookie.rsplit(".", 1)
+        tampered = f"{payload}.{'B' if signature[0] == 'A' else 'A'}{signature[1:]}"
         response = await client.get("/", headers={"Cookie": f"{SESSION_COOKIE}={tampered}"})
     assert response.status_code == 303
 
