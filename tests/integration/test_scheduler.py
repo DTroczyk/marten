@@ -24,8 +24,7 @@ from marten.runner.errors import RunStartError
 from marten.runner.params import ParamValue
 from marten.runner.secrets import SecretsEnvProvider
 from marten.runner.service import RunService
-from marten.scheduler.service import ScheduleError, Scheduler
-from marten.scheduler.service import LATE_REASON, MISSED_REASON
+from marten.scheduler.service import LATE_REASON, MISSED_REASON, ScheduleError, Scheduler
 from tests.event_fakes import RecordingDispatcher
 
 WARSAW = ZoneInfo("Europe/Warsaw")
@@ -568,3 +567,81 @@ async def test_scheduled_runs_go_through_the_run_service(
     finally:
         await scheduler.stop()
         await service.aclose()
+
+
+# Daylight saving time, end to end through the scheduler (Europe/Warsaw, 2026)
+
+
+async def drive(
+    harness: Harness, scheduler: Scheduler, script_id: str, count: int
+) -> list[datetime]:
+    """Jump the clock from fire time to fire time like the loop does; return the fire times."""
+    fired: list[datetime] = []
+    for _ in range(count):
+        next_at = scheduler.next_run(script_id)
+        assert next_at is not None
+        assert next_at > harness.clock.now()
+        await at(harness, scheduler, next_at)
+        fired.append(next_at)
+    return fired
+
+
+async def test_spring_change_fires_the_skipped_time_once_and_never_in_the_past(
+    harness: Harness,
+) -> None:
+    harness.write_script("nightly", "30 2 * * *")
+    await harness.registry.reload()
+    harness.clock.set(datetime(2026, 3, 28, 23, 0, tzinfo=UTC))  # 00:00 CET on the change day
+    scheduler = await harness.scheduler()
+    nightly = await drive(harness, scheduler, "nightly", 2)
+    assert nightly == [
+        datetime(2026, 3, 29, 1, 30, tzinfo=UTC),  # 03:30 CEST, shifted by the gap
+        datetime(2026, 3, 30, 0, 30, tzinfo=UTC),  # 02:30 CEST the next night
+    ]
+    assert len(harness.runs.started) == 2
+
+
+async def test_spring_change_frequent_schedule_has_no_duplicate_fire_times(
+    harness: Harness,
+) -> None:
+    harness.write_script("frequent", "*/30 * * * *")
+    await harness.registry.reload()
+    harness.clock.set(datetime(2026, 3, 29, 0, 15, tzinfo=UTC))  # 01:15 CET
+    scheduler = await harness.scheduler()
+    fired = await drive(harness, scheduler, "frequent", 4)
+    assert fired == [
+        datetime(2026, 3, 29, 0, 30, tzinfo=UTC),  # 01:30 CET
+        datetime(2026, 3, 29, 1, 0, tzinfo=UTC),  # 03:00 CEST (02:00 skipped, same instant)
+        datetime(2026, 3, 29, 1, 30, tzinfo=UTC),  # 03:30 CEST (02:30 skipped, same instant)
+        datetime(2026, 3, 29, 2, 0, tzinfo=UTC),  # 04:00 CEST
+    ]
+    assert len(harness.runs.started) == 4
+
+
+async def test_start_just_after_the_spring_change_still_fires_the_shifted_time(
+    harness: Harness,
+) -> None:
+    harness.write_script("nightly", "30 2 * * *")
+    await harness.registry.reload()
+    harness.clock.set(datetime(2026, 3, 29, 1, 10, tzinfo=UTC))  # 03:10 CEST
+    scheduler = await harness.scheduler()
+    assert scheduler.next_run("nightly") == datetime(2026, 3, 29, 1, 30, tzinfo=UTC)
+    await at(harness, scheduler, datetime(2026, 3, 29, 1, 30, tzinfo=UTC))
+    # Asked again right at 03:30, the next fire is the next night, not 03:30 again.
+    assert scheduler.next_run("nightly") == datetime(2026, 3, 30, 0, 30, tzinfo=UTC)
+    await scheduler.fire_due()
+    assert len(harness.runs.started) == 1
+
+
+async def test_autumn_change_fires_the_repeated_time_once(harness: Harness) -> None:
+    harness.write_script("nightly", "30 2 * * *")
+    await harness.registry.reload()
+    harness.clock.set(datetime(2026, 10, 24, 22, 0, tzinfo=UTC))  # 00:00 CEST on the change day
+    scheduler = await harness.scheduler()
+    fired = await drive(harness, scheduler, "nightly", 2)
+    assert fired == [
+        datetime(2026, 10, 25, 0, 30, tzinfo=UTC),  # first 02:30 (CEST)
+        datetime(2026, 10, 26, 1, 30, tzinfo=UTC),  # 02:30 CET the next night
+    ]
+    # The second 02:30 of the change night (01:30 UTC) passed without a run.
+    assert len(harness.runs.started) == 2
