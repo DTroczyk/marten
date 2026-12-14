@@ -18,7 +18,9 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol, cast
+from enum import StrEnum
+from types import MappingProxyType
+from typing import Any, Final, Protocol, cast
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import CursorResult, select, update
@@ -58,8 +60,32 @@ INTERNAL_ERROR_REASON = "internal error; see the app log"
 logger = logging.getLogger(__name__)
 
 
+class ScheduleErrorKind(StrEnum):
+    """Why a one-time run cannot be scheduled; the web layer words each in the UI language."""
+
+    NAIVE_TIME = "naive_time"
+    PAST_TIME = "past_time"
+    UNKNOWN_SCRIPT = "unknown_script"
+    INVALID_MANIFEST = "invalid_manifest"
+
+
+_SCHEDULE_ERROR_MESSAGES: Final = MappingProxyType(
+    {
+        ScheduleErrorKind.NAIVE_TIME: "the run time must include a time zone",
+        ScheduleErrorKind.PAST_TIME: "the run time must be in the future",
+        ScheduleErrorKind.UNKNOWN_SCRIPT: "unknown script",
+        ScheduleErrorKind.INVALID_MANIFEST: "the script has an invalid script.yaml",
+    }
+)
+
+
 class ScheduleError(Exception):
-    """A one-time run cannot be scheduled; the message is safe to show."""
+    """A one-time run cannot be scheduled; ``kind`` says why (the message is English)."""
+
+    def __init__(self, kind: ScheduleErrorKind, script_id: str) -> None:
+        self.kind = kind
+        self.script_id = script_id
+        super().__init__(f"{_SCHEDULE_ERROR_MESSAGES[kind]}: {script_id}")
 
 
 class Clock(Protocol):
@@ -212,25 +238,19 @@ class Scheduler:
 
         The parameters are checked now and again when the run starts, against the
         manifest of that moment. Raises :class:`ScheduleError` for a naive or past
-        ``run_at``, an unknown or invalid script and wrong parameters.
+        ``run_at`` and an unknown or invalid script, and
+        :class:`~marten.runner.params.InvalidParamsError` for wrong parameters.
         """
         if run_at.tzinfo is None or run_at.utcoffset() is None:
-            msg = "the run time must include a time zone"
-            raise ScheduleError(msg)
+            raise ScheduleError(ScheduleErrorKind.NAIVE_TIME, script_id)
         if run_at <= self._clock.now():
-            msg = "the run time must be in the future"
-            raise ScheduleError(msg)
+            raise ScheduleError(ScheduleErrorKind.PAST_TIME, script_id)
         entry = self._registry.get(script_id)
         if entry is None:
-            msg = f"unknown script {script_id!r}"
-            raise ScheduleError(msg)
+            raise ScheduleError(ScheduleErrorKind.UNKNOWN_SCRIPT, script_id)
         if entry.manifest is None:
-            msg = f"script {script_id!r} has an invalid script.yaml and cannot be run"
-            raise ScheduleError(msg)
-        try:
-            resolve_params(entry.manifest, params)
-        except RunStartError as exc:
-            raise ScheduleError(str(exc)) from exc
+            raise ScheduleError(ScheduleErrorKind.INVALID_MANIFEST, script_id)
+        resolve_params(entry.manifest, params)
         row = ScheduledRun(
             script_id=script_id,
             run_at=run_at.astimezone(UTC),
@@ -244,16 +264,22 @@ class Scheduler:
         self._wake.set()
         return row
 
-    async def cancel_one_time_run(self, scheduled_run_id: int) -> bool:
-        """Cancel a pending one-time run; return ``False`` if it is no longer pending.
+    async def cancel_one_time_run(self, script_id: str, scheduled_run_id: int) -> bool:
+        """Cancel a pending one-time run of the script; return ``False`` if it is no longer
+        pending or belongs to another script.
 
         A run that is being started at this moment cannot be cancelled any more.
         """
         if scheduled_run_id in self._firing:
             return False
+        pending = self._pending.get(scheduled_run_id)
+        if pending is not None and pending.script_id != script_id:
+            return False
         self._pending.pop(scheduled_run_id, None)
         self._wake.set()
-        return await self._finish_pending(scheduled_run_id, status=ScheduledRunStatus.CANCELLED)
+        return await self._finish_pending(
+            scheduled_run_id, of_script=script_id, status=ScheduledRunStatus.CANCELLED
+        )
 
     async def pending_one_time_runs(self, script_id: str | None = None) -> Sequence[ScheduledRun]:
         """Pending one-time runs, of one script or all, earliest first."""
@@ -263,6 +289,20 @@ class Scheduler:
         async with self._sessionmaker() as session:
             rows = await session.scalars(query.order_by(ScheduledRun.run_at, ScheduledRun.id))
             return rows.all()
+
+    async def skipped_one_time_runs(self, script_id: str, limit: int) -> Sequence[ScheduledRun]:
+        """The ``limit`` latest skipped one-time runs of the script, latest first."""
+        query = (
+            select(ScheduledRun)
+            .where(
+                ScheduledRun.script_id == script_id,
+                ScheduledRun.status == ScheduledRunStatus.SKIPPED,
+            )
+            .order_by(ScheduledRun.run_at.desc(), ScheduledRun.id.desc())
+            .limit(limit)
+        )
+        async with self._sessionmaker() as session:
+            return (await session.scalars(query)).all()
 
     async def fire_due(self) -> bool:
         """Start every cron and one-time run due now; errors are logged per run.
@@ -387,17 +427,19 @@ class Scheduler:
         except Exception:
             logger.exception("Recording one-time run %d as skipped failed", run.id)
 
-    async def _finish_pending(self, scheduled_run_id: int, **values: object) -> bool:
-        """Update a one-time run that is still pending; return whether it was."""
+    async def _finish_pending(
+        self, scheduled_run_id: int, *, of_script: str | None = None, **values: object
+    ) -> bool:
+        """Update a one-time run that is still pending (and of ``of_script`` if given);
+        return whether it was."""
+        query = update(ScheduledRun).where(
+            ScheduledRun.id == scheduled_run_id,
+            ScheduledRun.status == ScheduledRunStatus.PENDING,
+        )
+        if of_script is not None:
+            query = query.where(ScheduledRun.script_id == of_script)
         async with self._sessionmaker() as session:
-            result = await session.execute(
-                update(ScheduledRun)
-                .where(
-                    ScheduledRun.id == scheduled_run_id,
-                    ScheduledRun.status == ScheduledRunStatus.PENDING,
-                )
-                .values(**values)
-            )
+            result = await session.execute(query.values(**values))
             await session.commit()
         return bool(cast(CursorResult[Any], result).rowcount)
 

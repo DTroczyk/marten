@@ -21,10 +21,16 @@ from marten.db.migrate import upgrade_database
 from marten.db.models import Run, RunStatus, RunTrigger, ScheduledRun, ScheduledRunStatus
 from marten.manifest import ManifestRegistry
 from marten.runner.errors import RunStartError
-from marten.runner.params import ParamValue
+from marten.runner.params import InvalidParamsError, ParamError, ParamErrorCode, ParamValue
 from marten.runner.secrets import SecretsEnvProvider
 from marten.runner.service import RunService
-from marten.scheduler.service import LATE_REASON, MISSED_REASON, ScheduleError, Scheduler
+from marten.scheduler.service import (
+    LATE_REASON,
+    MISSED_REASON,
+    ScheduleError,
+    ScheduleErrorKind,
+    Scheduler,
+)
 from tests.event_fakes import RecordingDispatcher
 
 WARSAW = ZoneInfo("Europe/Warsaw")
@@ -338,25 +344,41 @@ async def test_next_run_is_the_earlier_of_cron_and_one_time_runs(harness: Harnes
 
 
 @pytest.mark.parametrize(
-    ("script_id", "run_at", "params", "message"),
+    ("script_id", "run_at", "kind"),
     [
-        ("job", datetime(2026, 7, 1, 13, 0), {}, "time zone"),
-        ("job", START, {}, "in the future"),
-        ("job", START - timedelta(minutes=1), {}, "in the future"),
-        ("ghost", START + timedelta(hours=1), {}, "unknown script 'ghost'"),
-        ("broken", START + timedelta(hours=1), {}, "invalid script.yaml"),
-        ("job", START + timedelta(hours=1), {"nope": 1}, "unknown parameter"),
+        ("job", datetime(2026, 7, 1, 13, 0), ScheduleErrorKind.NAIVE_TIME),
+        ("job", START, ScheduleErrorKind.PAST_TIME),
+        ("job", START - timedelta(minutes=1), ScheduleErrorKind.PAST_TIME),
+        ("ghost", START + timedelta(hours=1), ScheduleErrorKind.UNKNOWN_SCRIPT),
+        ("broken", START + timedelta(hours=1), ScheduleErrorKind.INVALID_MANIFEST),
     ],
 )
 async def test_invalid_one_time_runs_are_refused(
-    harness: Harness, script_id: str, run_at: datetime, params: dict[str, Any], message: str
+    harness: Harness, script_id: str, run_at: datetime, kind: ScheduleErrorKind
 ) -> None:
     harness.write_script("job")
     harness.write_script("broken", timeout="never")
     await harness.registry.reload()
     scheduler = await harness.scheduler()
-    with pytest.raises(ScheduleError, match=message):
-        await scheduler.create_one_time_run(script_id, run_at, params)
+    with pytest.raises(ScheduleError) as raised:
+        await scheduler.create_one_time_run(script_id, run_at, {})
+    assert raised.value.kind is kind
+    assert raised.value.script_id == script_id
+    assert script_id in str(raised.value)
+    assert await scheduler.pending_one_time_runs() == []
+
+
+async def test_one_time_run_with_wrong_parameters_lists_every_problem(harness: Harness) -> None:
+    params = [{"name": "count", "label": "Count", "type": "number", "required": True}]
+    harness.write_script("job", params=params)
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    with pytest.raises(InvalidParamsError) as raised:
+        await scheduler.create_one_time_run("job", warsaw(13, 0), {"nope": 1})
+    assert set(raised.value.errors) == {
+        ParamError("nope", ParamErrorCode.UNKNOWN),
+        ParamError("count", ParamErrorCode.REQUIRED),
+    }
     assert await scheduler.pending_one_time_runs() == []
 
 
@@ -365,9 +387,9 @@ async def test_one_time_run_can_be_cancelled_while_pending(harness: Harness) -> 
     await harness.registry.reload()
     scheduler = await harness.scheduler()
     row = await scheduler.create_one_time_run("job", warsaw(13, 0), {})
-    assert await scheduler.cancel_one_time_run(row.id) is True
-    assert await scheduler.cancel_one_time_run(row.id) is False
-    assert await scheduler.cancel_one_time_run(9999) is False
+    assert await scheduler.cancel_one_time_run("job", row.id) is True
+    assert await scheduler.cancel_one_time_run("job", row.id) is False
+    assert await scheduler.cancel_one_time_run("job", 9999) is False
     assert (await harness.row(row.id)).status is ScheduledRunStatus.CANCELLED
     assert scheduler.next_run("job") is None
     await at(harness, scheduler, warsaw(13, 0))
@@ -380,7 +402,7 @@ async def test_started_one_time_run_cannot_be_cancelled(harness: Harness) -> Non
     scheduler = await harness.scheduler()
     row = await scheduler.create_one_time_run("job", warsaw(13, 0), {})
     await at(harness, scheduler, warsaw(13, 0))
-    assert await scheduler.cancel_one_time_run(row.id) is False
+    assert await scheduler.cancel_one_time_run("job", row.id) is False
     assert (await harness.row(row.id)).status is ScheduledRunStatus.STARTED
 
 
@@ -774,7 +796,7 @@ async def test_one_time_run_cannot_be_cancelled_while_it_is_being_started(
     results: list[bool] = []
 
     async def cancel(script_id: str) -> None:
-        results.append(await scheduler.cancel_one_time_run(row.id))
+        results.append(await scheduler.cancel_one_time_run("job", row.id))
 
     harness.runs.on_start = cancel
     await at(harness, scheduler, warsaw(12, 30))
@@ -874,3 +896,53 @@ async def test_one_time_run_interrupted_while_starting_is_skipped_at_the_next_st
     stored = await harness.row(row.id)
     assert stored.status is ScheduledRunStatus.SKIPPED
     assert stored.reason == MISSED_REASON
+
+
+async def test_autumn_change_keeps_hourly_wildcards_on_real_time(harness: Harness) -> None:
+    harness.write_script("frequent", "*/30 * * * *")
+    await harness.registry.reload()
+    harness.clock.set(datetime(2026, 10, 24, 23, 45, tzinfo=UTC))  # 01:45 CEST
+    scheduler = await harness.scheduler()
+    fired = await drive(harness, scheduler, "frequent", 5)
+    assert fired == [
+        datetime(2026, 10, 25, 0, 0, tzinfo=UTC),  # 02:00 CEST
+        datetime(2026, 10, 25, 0, 30, tzinfo=UTC),  # 02:30 CEST
+        datetime(2026, 10, 25, 1, 0, tzinfo=UTC),  # 02:00 CET, the repeated hour
+        datetime(2026, 10, 25, 1, 30, tzinfo=UTC),  # 02:30 CET
+        datetime(2026, 10, 25, 2, 0, tzinfo=UTC),  # 03:00 CET
+    ]
+    assert len(harness.runs.started) == 5
+
+
+# Script-scoped access for the web pages
+
+
+async def test_one_time_run_of_another_script_cannot_be_cancelled(harness: Harness) -> None:
+    harness.write_script("job")
+    harness.write_script("other")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    row = await scheduler.create_one_time_run("job", warsaw(13, 0), {})
+    assert await scheduler.cancel_one_time_run("other", row.id) is False
+    assert scheduler.next_run("job") == warsaw(13, 0)
+    # Also when the run is no longer cached (as after a restart that reloaded it).
+    await scheduler.load()
+    scheduler._pending.clear()
+    assert await scheduler.cancel_one_time_run("other", row.id) is False
+    assert (await harness.row(row.id)).status is ScheduledRunStatus.PENDING
+
+
+async def test_skipped_one_time_runs_are_listed_latest_first(harness: Harness) -> None:
+    harness.write_script("job")
+    harness.write_script("other")
+    await harness.registry.reload()
+    scheduler = await harness.scheduler()
+    first = await scheduler.create_one_time_run("job", warsaw(12, 10), {})
+    second = await scheduler.create_one_time_run("job", warsaw(12, 20), {})
+    await scheduler.create_one_time_run("job", warsaw(12, 30), {})
+    await scheduler.create_one_time_run("other", warsaw(12, 10), {})
+    await at(harness, scheduler, warsaw(12, 25))  # all but 12:30 are too late
+    skipped = await scheduler.skipped_one_time_runs("job", 5)
+    assert [row.id for row in skipped] == [second.id, first.id]
+    assert [row.reason for row in skipped] == [LATE_REASON, LATE_REASON]
+    assert len(await scheduler.skipped_one_time_runs("job", 1)) == 1
