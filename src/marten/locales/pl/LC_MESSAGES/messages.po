@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 10:38+0000\n"
+"POT-Creation-Date: 2026-12-14 11:41+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -18,17 +18,137 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.19.0\n"
 
+#: src/marten/web/templates/_labels.html
+msgid "Queued"
+msgstr "W kolejce"
+
+#: src/marten/web/templates/_labels.html
+msgid "Running"
+msgstr "W toku"
+
+#: src/marten/web/templates/_labels.html
+msgid "Succeeded"
+msgstr "Zakończone sukcesem"
+
+#: src/marten/web/templates/_labels.html
+msgid "Failed"
+msgstr "Nieudane"
+
+#: src/marten/web/templates/_labels.html
+msgid "Timed out"
+msgstr "Przekroczono limit czasu"
+
+#: src/marten/web/templates/_labels.html
+msgid "Skipped"
+msgstr "Pominięte"
+
+#: src/marten/web/templates/_labels.html
+msgid "Interrupted"
+msgstr "Przerwane"
+
+#: src/marten/web/templates/_labels.html
+msgid "Manual"
+msgstr "Ręcznie"
+
+#: src/marten/web/templates/_labels.html src/marten/web/templates/script.html
+msgid "Schedule"
+msgstr "Harmonogram"
+
+#: src/marten/web/templates/_labels.html
+msgid "One-time"
+msgstr "Jednorazowo"
+
+#: src/marten/web/templates/_labels.html
+msgid "Webhook"
+msgstr "Webhook"
+
+#: src/marten/web/templates/_labels.html
+msgid "Local"
+msgstr "Lokalnie"
+
+#: src/marten/web/templates/_runs.html
+msgid "Run"
+msgstr "Uruchomienie"
+
+#: src/marten/web/templates/_runs.html
+msgid "Script"
+msgstr "Skrypt"
+
+#: src/marten/web/templates/_runs.html src/marten/web/templates/run.html
+msgid "Status"
+msgstr "Status"
+
+#: src/marten/web/templates/_runs.html src/marten/web/templates/run.html
+msgid "Trigger"
+msgstr "Wyzwalacz"
+
+#: src/marten/web/templates/_runs.html src/marten/web/templates/run.html
+msgid "Started"
+msgstr "Rozpoczęto"
+
+#: src/marten/web/templates/_runs.html src/marten/web/templates/run.html
+msgid "Duration"
+msgstr "Czas trwania"
+
+#: src/marten/web/templates/_runs.html
+msgid "No runs yet."
+msgstr "Brak uruchomień."
+
+#: src/marten/web/templates/_script_list.html
+#: src/marten/web/templates/script.html
+msgid "Invalid manifest"
+msgstr "Nieprawidłowy manifest"
+
+#: src/marten/web/templates/_script_list.html
+#: src/marten/web/templates/script.html
+msgid "Target"
+msgstr "Cel"
+
+#: src/marten/web/templates/_script_list.html
+msgid "Last run"
+msgstr "Ostatnie uruchomienie"
+
+#: src/marten/web/templates/_script_list.html
+msgid "Never"
+msgstr "Nigdy"
+
+#: src/marten/web/templates/_script_list.html
+#: src/marten/web/templates/script.html
+msgid "Next run"
+msgstr "Następne uruchomienie"
+
+#: src/marten/web/templates/_script_list.html
+#: src/marten/web/templates/script.html
+msgid "Not scheduled"
+msgstr "Brak harmonogramu"
+
+#: src/marten/web/templates/_script_list.html
+msgid ""
+"No scripts yet. Add a folder with a script.yaml file to the scripts "
+"folder."
+msgstr ""
+"Nie ma jeszcze skryptów. Dodaj do folderu skryptów folder z plikiem "
+"script.yaml."
+
+#: src/marten/web/templates/base.html
+msgid "Main navigation"
+msgstr "Nawigacja główna"
+
+#: src/marten/web/templates/base.html src/marten/web/templates/scripts.html
+msgid "Scripts"
+msgstr "Skrypty"
+
+#: src/marten/web/templates/base.html src/marten/web/templates/runs.html
+msgid "Runs"
+msgstr "Uruchomienia"
+
+#: src/marten/web/templates/base.html
+msgid "Sign out"
+msgstr "Wyloguj"
+
 #: src/marten/web/templates/base.html
 msgid "Language"
 msgstr "Język"
-
-#: src/marten/web/templates/home.html
-msgid "Signed in."
-msgstr "Zalogowano."
-
-#: src/marten/web/templates/home.html
-msgid "Sign out"
-msgstr "Wyloguj"
 
 #: src/marten/web/templates/login.html
 msgid "Sign in"
@@ -68,66 +188,6 @@ msgid "Run %(id)s"
 msgstr "Uruchomienie %(id)s"
 
 #: src/marten/web/templates/run.html
-msgid "Queued"
-msgstr "W kolejce"
-
-#: src/marten/web/templates/run.html
-msgid "Running"
-msgstr "W toku"
-
-#: src/marten/web/templates/run.html
-msgid "Succeeded"
-msgstr "Zakończone sukcesem"
-
-#: src/marten/web/templates/run.html
-msgid "Failed"
-msgstr "Nieudane"
-
-#: src/marten/web/templates/run.html
-msgid "Timed out"
-msgstr "Przekroczono limit czasu"
-
-#: src/marten/web/templates/run.html
-msgid "Skipped"
-msgstr "Pominięte"
-
-#: src/marten/web/templates/run.html
-msgid "Interrupted"
-msgstr "Przerwane"
-
-#: src/marten/web/templates/run.html
-msgid "Manual"
-msgstr "Ręcznie"
-
-#: src/marten/web/templates/run.html
-msgid "Schedule"
-msgstr "Harmonogram"
-
-#: src/marten/web/templates/run.html
-msgid "One-time"
-msgstr "Jednorazowo"
-
-#: src/marten/web/templates/run.html
-msgid "Webhook"
-msgstr "Webhook"
-
-#: src/marten/web/templates/run.html
-msgid "Status"
-msgstr "Status"
-
-#: src/marten/web/templates/run.html
-msgid "Trigger"
-msgstr "Wyzwalacz"
-
-#: src/marten/web/templates/run.html
-msgid "Started"
-msgstr "Rozpoczęto"
-
-#: src/marten/web/templates/run.html
-msgid "Duration"
-msgstr "Czas trwania"
-
-#: src/marten/web/templates/run.html
 msgid "Exit code"
 msgstr "Kod wyjścia"
 
@@ -156,4 +216,23 @@ msgstr "To uruchomienie pominięto, bo skrypt już działał."
 #: src/marten/web/templates/run.html
 msgid "No output."
 msgstr "Brak wyjścia."
+
+#: src/marten/web/templates/script.html
+#, python-format
+msgid "time zone %(name)s"
+msgstr "strefa czasowa %(name)s"
+
+#: src/marten/web/templates/script.html
+msgid "Manual runs only"
+msgstr "Tylko ręczne uruchomienia"
+
+#: src/marten/web/templates/script.html
+msgid "This script cannot run until its script.yaml is fixed:"
+msgstr ""
+"Tego skryptu nie można uruchomić, dopóki jego plik script.yaml nie "
+"zostanie poprawiony:"
+
+#: src/marten/web/templates/script.html
+msgid "Recent runs"
+msgstr "Ostatnie uruchomienia"
 

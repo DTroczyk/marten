@@ -1,0 +1,43 @@
+{#- The script cards, polled for changes; context: scripts -#}
+{% from "_labels.html" import run_status, run_target, timestamp with context %}
+<div id="script-list" hx-get="{{ url_path('script_list_fragment') }}" hx-trigger="every 15s"
+     hx-swap="outerHTML">
+  {% if scripts %}
+  <ul class="cards">
+    {% for script in scripts %}
+    {% set entry = script.entry %}
+    {% set manifest = entry.manifest %}
+    <li>
+      <article>
+        <h2 class="card-title">
+          <a href="{{ url_path('script_detail', script_id=entry.id) }}">{{ manifest.name if manifest else entry.id }}</a>
+          {% if not entry.valid %}<span class="badge badge-invalid">{{ _("Invalid manifest") }}</span>{% endif %}
+        </h2>
+        {% if manifest and manifest.description %}
+        <p class="description">{{ manifest.description }}</p>
+        {% endif %}
+        <dl class="facts">
+          <dt>{{ _("Target") }}</dt>
+          <dd>{% if manifest %}{{ run_target(manifest.run.target) }}{% else %}—{% endif %}</dd>
+          <dt>{{ _("Last run") }}</dt>
+          <dd>
+            {% if script.last_run %}
+            {% set run = script.last_run %}
+            <a href="{{ url_path('run_detail', run_id=run.id) }}"
+               class="status-{{ run.status.value }}">{{ run_status(run.status) }}</a>,
+            {{ timestamp(run.started_at or run.created_at, "short") }}
+            {% else %}
+            {{ _("Never") }}
+            {% endif %}
+          </dd>
+          <dt>{{ _("Next run") }}</dt>
+          <dd>{% if script.next_run %}{{ timestamp(script.next_run, "short") }}{% else %}{{ _("Not scheduled") }}{% endif %}</dd>
+        </dl>
+      </article>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p>{{ _("No scripts yet. Add a folder with a script.yaml file to the scripts folder.") }}</p>
+  {% endif %}
+</div>
