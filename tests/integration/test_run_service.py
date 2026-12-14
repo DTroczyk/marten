@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -396,3 +396,41 @@ async def test_app_lifespan_provides_the_run_service_and_protects_the_process(
     async with app.router.lifespan_context(app):
         assert isinstance(app.state.runs, RunService)
     assert calls == ["undumpable"]
+
+
+class BlockingSecrets:
+    """A provider that waits until released, to start a run across a shutdown."""
+
+    def __init__(self) -> None:
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def get(self, names: Collection[str]) -> dict[str, str]:
+        self.entered.set()
+        await self.release.wait()
+        return {}
+
+
+async def test_run_requested_during_shutdown_is_interrupted(harness: Harness) -> None:
+    harness.add_script("late", "echo should not run\n")
+    await harness.registry.reload()
+    secrets = BlockingSecrets()
+    service = RunService(
+        settings=harness.settings,
+        sessionmaker=harness.sessionmaker,
+        registry=harness.registry,
+        events=harness.events,
+        secrets=secrets,
+        inherited_environment={},
+    )
+    request = asyncio.create_task(service.start_run("late", RunTrigger.MANUAL, {}))
+    await asyncio.wait_for(secrets.entered.wait(), 5)
+    await service.aclose()
+    secrets.release.set()
+    with pytest.raises(RunStartError, match="shutting down"):
+        await request
+    async with harness.sessionmaker() as session:
+        [run] = (await session.scalars(select(Run))).all()
+    assert run.status is RunStatus.INTERRUPTED
+    assert run.finished_at is not None
+    assert harness.events.events == []

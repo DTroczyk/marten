@@ -178,6 +178,11 @@ class RunService:
         async with self._sessionmaker() as session:
             session.add(run)
             await session.commit()
+        if self._closing:
+            # aclose() ran while this request awaited; it cannot see this run any more.
+            await self._update_active([run.id], status=RunStatus.INTERRUPTED, finished_at=utcnow())
+            msg = "the app is shutting down"
+            raise RunStartError(msg)
         active = _ActiveRun(
             run_id=run.id,
             script_id=script_id,
