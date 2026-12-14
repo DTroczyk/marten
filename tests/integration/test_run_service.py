@@ -1,8 +1,9 @@
-"""Tests for the run service: recording runs, events, masking, startup and shutdown."""
+"""Tests for the run service: recording runs, events, masking, concurrency, startup and shutdown."""
 
 import asyncio
 import logging
 import os
+from collections import defaultdict
 from collections.abc import AsyncIterator, Collection
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Any
 
 import pytest
 import yaml
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from marten import main
@@ -434,3 +435,263 @@ async def test_run_requested_during_shutdown_is_interrupted(harness: Harness) ->
     assert run.status is RunStatus.INTERRUPTED
     assert run.finished_at is not None
     assert harness.events.events == []
+
+
+class GatedExecutor:
+    """Starts no process: each run prints one line and waits until the test releases it."""
+
+    def __init__(self) -> None:
+        self.order: list[int] = []
+        self.requests: dict[int, ExecutionRequest] = {}
+        self.started: defaultdict[int, asyncio.Event] = defaultdict(asyncio.Event)
+        self.release: defaultdict[int, asyncio.Event] = defaultdict(asyncio.Event)
+
+    async def run(self, request: ExecutionRequest, on_line: LineCallback) -> ExecutionResult:
+        run_id = int(request.environment["RUN_ID"])
+        self.order.append(run_id)
+        self.requests[run_id] = request
+        self.started[run_id].set()
+        await on_line("stdout", f"run {run_id}")
+        await self.release[run_id].wait()
+        return ExecutionResult(exit_code=0)
+
+    async def wait_started(self, run_id: int) -> None:
+        await asyncio.wait_for(self.started[run_id].wait(), 5)
+
+
+@pytest.fixture
+def gated(harness: Harness) -> GatedExecutor:
+    """Replace the harness's service with one whose runs the test starts and ends."""
+    executor = GatedExecutor()
+    harness.service = with_executor(harness, executor)
+    return executor
+
+
+async def finish(harness: Harness, gated: GatedExecutor, run_id: int) -> Run:
+    gated.release[run_id].set()
+    await asyncio.wait_for(harness.service.wait(run_id), 5)
+    return await harness.row(run_id)
+
+
+def run_events(harness: Harness, run_id: int) -> list[EventType]:
+    return [event.type for event in harness.events.events if event.properties["RunId"] == run_id]
+
+
+PARAMS = [{"name": "label", "label": "Label", "type": "text", "default": "none"}]
+
+
+async def test_skip_records_a_skipped_run_and_leaves_the_running_one_alone(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("solo", "true\n", params=PARAMS)
+    await harness.registry.reload()
+    first = await harness.service.start_run("solo", RunTrigger.MANUAL, {"label": "first"})
+    await gated.wait_started(first)
+
+    second = await harness.service.start_run("solo", RunTrigger.CRON, {"label": "second"})
+
+    skipped = await harness.row(second)
+    assert skipped.status is RunStatus.SKIPPED
+    assert skipped.trigger is RunTrigger.CRON
+    assert skipped.target == "local"
+    assert skipped.params == {"label": "second"}
+    assert skipped.started_at is None
+    assert skipped.finished_at is not None
+    assert skipped.exit_code is None
+    assert harness.service.output(second) is None
+    [event] = harness.of_type(EventType.RUN_SKIPPED)
+    assert event.level is EventLevel.WARNING
+    assert event.properties["RunId"] == second
+    assert event.properties["Script"] == "solo"
+    assert event.properties["Trigger"] == "cron"
+    assert run_events(harness, second) == [EventType.RUN_SKIPPED]
+
+    assert (await harness.row(first)).status is RunStatus.RUNNING
+    assert (await finish(harness, gated, first)).status is RunStatus.SUCCEEDED
+    assert gated.order == [first]
+    assert run_events(harness, first) == [
+        EventType.RUN_STARTED,
+        EventType.RUN_OUTPUT,
+        EventType.RUN_FINISHED,
+    ]
+
+    third = await harness.service.start_run("solo", RunTrigger.MANUAL, {})
+    await gated.wait_started(third)
+    assert (await finish(harness, gated, third)).status is RunStatus.SUCCEEDED
+
+
+async def test_queued_run_starts_when_the_running_one_ends(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("line", "true\n", params=PARAMS, concurrency="queue")
+    await harness.registry.reload()
+    first = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    await gated.wait_started(first)
+
+    second = await harness.service.start_run("line", RunTrigger.CRON, {"label": "later"})
+
+    queued = await harness.row(second)
+    assert queued.status is RunStatus.QUEUED
+    assert queued.params == {"label": "later"}
+    assert queued.started_at is None
+    assert run_events(harness, second) == []
+    assert harness.service.output(second) is not None
+
+    ended = await finish(harness, gated, first)
+    await gated.wait_started(second)
+    running = await harness.row(second)
+    assert running.status is RunStatus.RUNNING
+    assert running.started_at is not None
+    assert ended.finished_at is not None
+    assert running.started_at >= ended.finished_at
+    assert gated.requests[second].environment["PARAM_LABEL"] == "later"
+    assert gated.requests[second].environment["RUN_TRIGGER"] == "cron"
+    finished = await finish(harness, gated, second)
+    assert finished.status is RunStatus.SUCCEEDED
+    types = [event.type for event in harness.events.events]
+    assert types == [
+        EventType.RUN_STARTED,
+        EventType.RUN_OUTPUT,
+        EventType.RUN_FINISHED,
+        EventType.RUN_STARTED,
+        EventType.RUN_OUTPUT,
+        EventType.RUN_FINISHED,
+    ]
+    assert harness.lines() == [f"run {first}", f"run {second}"]
+
+
+async def test_queued_runs_start_in_request_order(harness: Harness, gated: GatedExecutor) -> None:
+    harness.add_script("line", "true\n", concurrency="queue")
+    await harness.registry.reload()
+    run_ids = [await harness.service.start_run("line", RunTrigger.MANUAL, {}) for _ in range(4)]
+    for run_id in run_ids:
+        await gated.wait_started(run_id)
+        assert gated.order[-1] == run_id
+        statuses = [(await harness.row(other)).status for other in run_ids]
+        assert statuses.count(RunStatus.RUNNING) == 1
+        assert (await finish(harness, gated, run_id)).status is RunStatus.SUCCEEDED
+    assert gated.order == run_ids
+
+
+async def test_different_scripts_run_in_parallel(harness: Harness, gated: GatedExecutor) -> None:
+    harness.add_script("one", "true\n")
+    harness.add_script("two", "true\n", concurrency="queue")
+    await harness.registry.reload()
+    first = await harness.service.start_run("one", RunTrigger.MANUAL, {})
+    second = await harness.service.start_run("two", RunTrigger.MANUAL, {})
+    await gated.wait_started(first)
+    await gated.wait_started(second)
+    assert (await harness.row(second)).status is RunStatus.RUNNING
+    assert (await finish(harness, gated, second)).status is RunStatus.SUCCEEDED
+    assert (await finish(harness, gated, first)).status is RunStatus.SUCCEEDED
+    assert harness.of_type(EventType.RUN_SKIPPED) == []
+
+
+async def test_shutdown_interrupts_queued_runs_which_never_start(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("line", "true\n", concurrency="queue")
+    await harness.registry.reload()
+    first = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    await gated.wait_started(first)
+    second = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+
+    await asyncio.wait_for(harness.service.aclose(), 5)
+
+    for run_id in (first, second):
+        run = await harness.row(run_id)
+        assert run.status is RunStatus.INTERRUPTED
+        assert run.finished_at is not None
+    assert (await harness.row(second)).started_at is None
+    assert gated.order == [first]
+    assert run_events(harness, second) == []
+    assert harness.service.output(second) is None
+
+
+async def test_queued_run_interrupted_meanwhile_does_not_start(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("line", "true\n", concurrency="queue")
+    await harness.registry.reload()
+    first = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    await gated.wait_started(first)
+    second = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    async with harness.sessionmaker() as session:
+        await session.execute(
+            update(Run).where(Run.id == second).values(status=RunStatus.INTERRUPTED)
+        )
+        await session.commit()
+
+    await finish(harness, gated, first)
+    await asyncio.wait_for(harness.service.wait(second), 5)
+
+    assert (await harness.row(second)).status is RunStatus.INTERRUPTED
+    assert gated.order == [first]
+    assert run_events(harness, second) == []
+
+
+async def test_queued_run_reads_its_secrets_when_it_starts(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    secrets_file = harness.settings.config_dir / "secrets.env"
+    secrets_file.write_text(f"TOKEN={SECRET}\n")
+    harness.add_script("line", "true\n", concurrency="queue", secrets=["TOKEN"])
+    await harness.registry.reload()
+    first = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    await gated.wait_started(first)
+    second = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    third = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    rotated = "rotated-secret-token-value"
+    secrets_file.write_text(f"TOKEN={rotated}\n")
+
+    await finish(harness, gated, first)
+    await gated.wait_started(second)
+    assert gated.requests[first].environment["TOKEN"] == SECRET
+    assert gated.requests[second].environment["TOKEN"] == rotated
+    secrets_file.write_text("")
+    await finish(harness, gated, second)
+
+    await asyncio.wait_for(harness.service.wait(third), 5)
+    failed = await harness.row(third)
+    assert failed.status is RunStatus.FAILED
+    assert failed.exit_code == CANNOT_START_EXIT_CODE
+    assert failed.started_at is not None
+    assert gated.order == [first, second]
+    assert run_events(harness, third) == [
+        EventType.RUN_STARTED,
+        EventType.RUN_OUTPUT,
+        EventType.RUN_FAILED,
+    ]
+    assert harness.lines()[-1] == "marten: secret(s) not found: TOKEN"
+
+
+async def test_simultaneous_requests_for_an_idle_script_start_only_one_run(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("solo", "true\n")
+    await harness.registry.reload()
+    run_ids = await asyncio.gather(
+        *(harness.service.start_run("solo", RunTrigger.MANUAL, {}) for _ in range(3))
+    )
+    statuses = [(await harness.row(run_id)).status for run_id in run_ids]
+    assert sorted(statuses) == sorted([RunStatus.RUNNING, RunStatus.SKIPPED, RunStatus.SKIPPED])
+    [running] = [run_id for run_id, s in zip(run_ids, statuses, strict=True) if s == "running"]
+    await gated.wait_started(running)
+    await finish(harness, gated, running)
+    assert gated.order == [running]
+
+
+async def test_result_arriving_after_the_interruption_does_not_override_it(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("solo", "true\n")
+    await harness.registry.reload()
+    run_id = await harness.service.start_run("solo", RunTrigger.MANUAL, {})
+    await gated.wait_started(run_id)
+    async with harness.sessionmaker() as session:
+        await session.execute(
+            update(Run).where(Run.id == run_id).values(status=RunStatus.INTERRUPTED)
+        )
+        await session.commit()
+    assert (await finish(harness, gated, run_id)).status is RunStatus.INTERRUPTED
+    assert run_events(harness, run_id) == [EventType.RUN_STARTED, EventType.RUN_OUTPUT]

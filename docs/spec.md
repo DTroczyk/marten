@@ -61,13 +61,16 @@ External services: the Docker host (SSH), configured event sinks such as Seq (HT
 
 1. **Trigger**: manual (UI), cron, one-time, or webhook (M2).
 2. The request is checked (valid manifest, known parameters of the right type, every listed secret available); a rejected request creates no run. A run row is created. The concurrency policy is checked: if the script is already running, the new run is skipped (`skip`) or waits (`queue`).
-3. Event `RunStarted`.
+   - `skip`: the run is recorded with status `skipped` (with its trigger and parameters, never started) and event `RunSkipped` is emitted. A script counts as running while it has a `running` or `queued` run.
+   - `queue`: the run is recorded `queued` and starts when every earlier run of the script has ended, in the order the requests arrived. It keeps the `script.yaml` it was checked against, but its secrets are read again when it starts, so edits made meanwhile apply; a secret missing by then fails the run (`RunFailed`, exit code 127). On shutdown, queued runs are marked `interrupted` and never start.
+   - Runs of different scripts run in parallel.
+3. Event `RunStarted` (for a queued run: when it starts).
 4. Process start:
    - local `.py` → `uv run --no-project <command>` (a `pyproject.toml` in the scripts folder is ignored; dependencies come from PEP 723 metadata); local `.sh` → `bash <command>`; working directory = the script folder;
    - host → the `run.command` over SSH to the named host, as its configured user.
 5. stdout and stderr are streamed line by line to the log file, to connected browsers (SSE) and as `RunOutput` events.
 6. End: exit code and duration recorded; event `RunFinished`, `RunFailed` or `RunTimedOut`. On timeout the whole process group (or the remote command) is terminated: SIGTERM, then SIGKILL after 10 s. Processes a local script leaves running in its process group are killed when it exits; a process that leaves the group (e.g. with `setsid`) is not.
-7. Retention: runs beyond `keep_runs` for that script are deleted (database row, log file and outputs).
+7. Retention: runs beyond `keep_runs` for that script are deleted (database row, log file and outputs). Skipped runs count like any other finished run; unfinished (`running`, `queued`) runs are never deleted.
 
 If the app restarts, runs that were in progress are marked `interrupted`. Missed cron runs are **not** caught up.
 
