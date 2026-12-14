@@ -96,6 +96,18 @@ def read_log(path: Path) -> str:
         return stream.read().decode("utf-8", errors="replace")
 
 
+def load_log(path: Path) -> str | None:
+    """Like :func:`read_log`, but ``None`` (logged) when the file cannot be read.
+
+    Blocking: use a thread.
+    """
+    try:
+        return read_log(path)
+    except OSError:
+        logger.warning("Cannot read the run log %s", path, exc_info=True)
+        return None
+
+
 def compact_log(path: Path, keep_bytes: int = KEEP_BYTES) -> int:
     """Keep the last ``keep_bytes`` of the log, from the first line starting in them.
 
@@ -189,11 +201,14 @@ class RunLogWriter:
             await self._flush_locked()
 
     async def snapshot(self) -> tuple[str, int]:
-        """Flush, then return the file's text and the sequence number of its last line."""
+        """Flush, then return the file's text and the sequence number of its last line.
+
+        A file that cannot be read counts as empty.
+        """
         async with self._lock:
             await self._flush_locked()
-            text = await asyncio.to_thread(read_log, self.path)
-            return text, self._written_seq
+            text = await asyncio.to_thread(load_log, self.path)
+            return text or "", self._written_seq
 
     async def close(self) -> None:
         """Write what is left, create the file if the run wrote nothing and cap its size.

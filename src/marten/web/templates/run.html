@@ -44,6 +44,8 @@
       <a href="{{ url_path('run_detail', run_id=run.id) }}">{{ _("Reload") }}</a>
     </p>
   </noscript>
+  {% elif log_text is none %}
+  <p class="error">{{ _("The log file cannot be read.") }}</p>
   {% elif log_text %}
   <pre class="run-log" tabindex="0">{{ log_text }}</pre>
   {% elif run.status.value == "skipped" %}

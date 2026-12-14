@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from marten.logs.writer import RunLogWriter, format_line, read_log
+from marten.logs.writer import RunLogWriter, format_line, load_log
 from marten.runner.output import OutputBroker, OutputLine, StreamEnd, Subscription
 
 HEARTBEAT_INTERVAL = 15.0
@@ -83,15 +83,16 @@ async def follow_log(
     """The lines of a run's log, then the end of the run.
 
     For a run that has ended (``live`` is ``None``) this is the file followed by
-    ``StreamEnd.CLOSED``. For an active run it subscribes to the broker before reading the
-    file, then yields the live lines the file did not contain, so no line is missed or
-    repeated. It yields :data:`KEEPALIVE` after ``heartbeat`` seconds without lines and
-    ends with ``StreamEnd.CLOSED`` when the run ends, or ``StreamEnd.OVERFLOW`` when this
-    reader fell behind and should start again. Closing the generator unsubscribes.
+    ``StreamEnd.CLOSED``; a file that cannot be read counts as empty. For an active run it
+    subscribes to the broker before reading the file, then yields the live lines the file
+    did not contain, so no line is missed or repeated. It yields :data:`KEEPALIVE` after
+    ``heartbeat`` seconds without lines and ends with ``StreamEnd.CLOSED`` when the run
+    ends, or ``StreamEnd.OVERFLOW`` when this reader fell behind and should start again.
+    Closing the generator unsubscribes.
     """
     if live is None:
-        text = await asyncio.to_thread(read_log, path)
-        for batch in _batches(_file_lines(text)):
+        text = await asyncio.to_thread(load_log, path)
+        for batch in _batches(_file_lines(text or "")):
             yield batch
         yield StreamEnd.CLOSED
         return

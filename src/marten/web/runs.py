@@ -16,7 +16,7 @@ from marten.config import Settings
 from marten.db.models import Run
 from marten.logs.live import KEEPALIVE, LogItem, follow_log
 from marten.logs.paths import log_path
-from marten.logs.writer import read_log
+from marten.logs.writer import load_log
 from marten.runner.output import StreamEnd
 from marten.runner.service import RunService
 from marten.web.rendering import render
@@ -42,11 +42,11 @@ async def run_detail(request: Request, run_id: int) -> Response:
         return render(request, "not_found.html", status_code=404)
     runs: RunService = request.app.state.runs
     live = runs.live_log(run_id) is not None
-    log_text = ""
+    log_text: str | None = ""
     if not live:
         settings: Settings = request.app.state.settings
         path = log_path(settings.data_dir, run.script_id, run.id)
-        log_text = await asyncio.to_thread(read_log, path)
+        log_text = await asyncio.to_thread(load_log, path)
     return render(request, "run.html", {"run": run, "live": live, "log_text": log_text})
 
 

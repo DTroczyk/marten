@@ -14,6 +14,7 @@ from starlette.types import Message
 
 from marten.auth.sessions import SESSION_COOKIE
 from marten.db.models import RunTrigger
+from marten.logs.paths import log_path
 from marten.main import create_app
 from marten.runner.secrets import SecretsEnvProvider
 from marten.runner.service import RunService
@@ -253,3 +254,19 @@ async def test_client_disconnect_ends_the_stream_and_unsubscribes(panel: Panel) 
     gated.release[run_id].set()
     await panel.runs.wait(run_id)
     assert (await panel.client.get(f"{PREFIX}/runs/{run_id}")).status_code == 200
+
+
+async def test_unreadable_log_is_reported_not_served(panel: Panel, tmp_path: Path) -> None:
+    run_id = await panel.run("hello")
+    path = log_path(panel.app.state.settings.data_dir, "hello", run_id)
+    secret = tmp_path / "elsewhere.txt"
+    secret.write_text("not for the page\n")
+    path.unlink()
+    path.symlink_to(secret)
+
+    html = (await panel.client.get(f"{PREFIX}/runs/{run_id}")).text
+    assert "The log file cannot be read." in html
+    assert "not for the page" not in html
+    stream = await panel.client.get(f"{PREFIX}/runs/{run_id}/log/stream")
+    assert stream.status_code == 200
+    assert stream.text == "event: end\ndata: succeeded\n\n"

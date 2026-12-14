@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 10:30+0000\n"
+"POT-Creation-Date: 2026-12-14 10:38+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -140,6 +140,10 @@ msgstr ""
 
 #: src/marten/web/templates/run.html
 msgid "Reload"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "The log file cannot be read."
 msgstr ""
 
 #: src/marten/web/templates/run.html

@@ -15,6 +15,7 @@ from marten.logs.writer import (
     RunLogWriter,
     compact_log,
     format_line,
+    load_log,
     read_log,
 )
 from marten.runner.output import OutputLine, Stream
@@ -257,3 +258,15 @@ async def test_a_cancelled_compaction_never_overlaps_the_next_one(
     assert texts == sorted(texts)
     assert all(text.startswith("line ") for text in texts)
     assert not (tmp_path / ".log.txt.tmp").exists()
+
+
+def test_load_log_reports_unreadable_files_as_none(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    link = tmp_path / "log.txt"
+    link.symlink_to(tmp_path / "target.txt")
+    (tmp_path / "target.txt").write_text("hidden\n")
+    with caplog.at_level(logging.WARNING, logger=writer_module.__name__):
+        assert load_log(link) is None
+    assert f"Cannot read the run log {link}" in caplog.text
+    assert load_log(tmp_path / "missing.txt") == ""

@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 10:30+0000\n"
+"POT-Creation-Date: 2026-12-14 10:38+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -137,11 +137,17 @@ msgstr "Log"
 
 #: src/marten/web/templates/run.html
 msgid "This run is still in progress. Reload the page to see its latest output."
-msgstr "To uruchomienie jeszcze trwa. Odśwież stronę, aby zobaczyć najnowsze wyjście."
+msgstr ""
+"To uruchomienie jeszcze trwa. Odśwież stronę, aby zobaczyć najnowsze "
+"wyjście."
 
 #: src/marten/web/templates/run.html
 msgid "Reload"
 msgstr "Odśwież"
+
+#: src/marten/web/templates/run.html
+msgid "The log file cannot be read."
+msgstr "Nie można odczytać pliku logu."
 
 #: src/marten/web/templates/run.html
 msgid "This run was skipped because the script was already running."
