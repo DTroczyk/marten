@@ -1,0 +1,42 @@
+# The SSH executor tests against a disposable SSH server: make test-ssh
+name: marten-test-ssh
+
+services:
+  sshd:
+    build: ./sshd
+    volumes:
+      - shared:/shared
+
+  tests:
+    # The same uv image as the other Docker targets; make test-ssh passes UV_IMAGE.
+    image: ${UV_IMAGE:?run the tests with make test-ssh}
+    depends_on:
+      sshd:
+        condition: service_healthy
+    user: "${MARTEN_UID:-1000}:${MARTEN_GID:-1000}"
+    environment:
+      HOME: /tmp
+      USER: marten-tests
+      UV_CACHE_DIR: /repo/.uv-cache
+      UV_PROJECT_ENVIRONMENT: /tmp/venv
+      UV_LINK_MODE: copy
+      COVERAGE_FILE: /tmp/.coverage
+      MARTEN_TEST_SSH_HOST: sshd
+      MARTEN_TEST_SSH_SHARED: /shared
+    volumes:
+      - ../..:/repo
+      - shared:/shared:ro
+    working_dir: /repo
+    # Prints the coverage of the runner, as ssh.py is only exercised here.
+    command:
+      - sh
+      - -c
+      - >-
+        uv sync --locked -q
+        && uv run --no-sync coverage run -m pytest -m ssh tests/integration;
+        status=$$?;
+        uv run --no-sync coverage report --include="*/marten/runner/*";
+        exit $$status
+
+volumes:
+  shared:

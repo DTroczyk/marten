@@ -16,6 +16,7 @@ from marten.db.migrate import upgrade_database
 from marten.events.lifecycle import running_events
 from marten.hardening import make_process_undumpable
 from marten.manifest import ManifestRegistry
+from marten.runner.hosts import hosts_from_settings
 from marten.runner.secrets import SECRETS_FILE, SecretsEnvProvider
 from marten.runner.service import RunService
 from marten.web import health, home, language, login
@@ -93,7 +94,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dependencies=[Depends(require_authentication), Depends(require_csrf_token)],
     )
     app.state.settings = settings
-    app.state.manifests = ManifestRegistry(settings.scripts_dir, settings.host_names)
+    app.state.manifests = ManifestRegistry(
+        settings.scripts_dir, frozenset(hosts_from_settings(settings))
+    )
     app.state.sessions = sessions
     app.state.authenticator = authenticator
     # Login attempts are checked one at a time (rate limit consistency, argon2 memory).

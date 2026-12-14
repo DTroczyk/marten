@@ -34,16 +34,11 @@ def test_defaults(env: pytest.MonkeyPatch) -> None:
     assert settings.session_max_age == timedelta(days=7)
 
 
-def test_host_names_follow_ssh_host(env: pytest.MonkeyPatch) -> None:
-    assert load_settings().host_names == frozenset()
-    env.setenv("SSH_HOST", "nas.internal")
-    assert load_settings().host_names == frozenset({"host"})
-
-
 def test_ssh_paths_follow_config_dir(env: pytest.MonkeyPatch) -> None:
     env.setenv("CONFIG_DIR", "/etc/marten")
     settings = load_settings()
     assert settings.ssh_key_path == Path("/etc/marten/ssh/id_ed25519")
+    assert settings.ssh_known_hosts_path == Path("/etc/marten/ssh/known_hosts")
 
 
 def test_missing_secret_key_names_the_variable(env: pytest.MonkeyPatch) -> None:

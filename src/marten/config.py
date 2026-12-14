@@ -43,9 +43,6 @@ MIN_SALT_BYTES = 8
 MIN_HASH_BYTES = 4
 """Smallest salt and hash the argon2 specification allows."""
 
-SSH_HOST_NAME = "host"
-"""Name of the host defined by the ``SSH_*`` settings, used as ``run.target`` in manifests."""
-
 INHERITED_SCRIPT_VARIABLES = ("PATH", "HOME", "LANG", "LC_ALL")
 """Variables of the app's own environment that local scripts inherit (spec §4).
 
@@ -291,11 +288,6 @@ class Settings(BaseSettings):
             for setting in SINK_TYPES[name].required_settings
             if getattr(self, setting) is None
         ]
-
-    @property
-    def host_names(self) -> frozenset[str]:
-        """Names of the configured hosts that scripts can target besides ``local``."""
-        return frozenset({SSH_HOST_NAME}) if self.ssh_host else frozenset()
 
     @property
     def timezone(self) -> ZoneInfo:
