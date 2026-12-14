@@ -125,6 +125,9 @@ async def _runs_context(
         "runs": await recent_runs(session, script_id=script_id, limit=RECENT_RUNS_PER_SCRIPT),
         "show_script": False,
         "poll_url": url_path(request, "script_runs_fragment", script_id=script_id),
+        "older_url": None,
+        "newest_url": None,
+        "filtered": False,
     }
 
 

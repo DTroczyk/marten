@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% block title %}{{ _("Run %(id)s", id=run.id) }} · Marten{% endblock %}
 {% block content %}
-{% from "_labels.html" import run_status, run_trigger, timestamp with context %}
+{% from "_labels.html" import run_status, run_trigger, run_target, timestamp, param_error with context %}
+{% from "_param_fields.html" import form_problems with context %}
 <article>
   <hgroup>
     <h1>{{ _("Run %(id)s", id=run.id) }}</h1>
@@ -12,6 +13,8 @@
     <dd class="status-{{ run.status.value }}">{{ run_status(run.status) }}</dd>
     <dt>{{ _("Trigger") }}</dt>
     <dd>{{ run_trigger(run.trigger) }}</dd>
+    <dt>{{ _("Target") }}</dt>
+    <dd>{{ run_target(run.target) }}</dd>
     <dt>{{ _("Started") }}</dt>
     <dd>{% if run.started_at %}{{ timestamp(run.started_at) }}{% else %}—{% endif %}</dd>
     <dt>{{ _("Duration") }}</dt>
@@ -19,6 +22,50 @@
     <dt>{{ _("Exit code") }}</dt>
     <dd>{% if run.exit_code is not none %}{{ run.exit_code }}{% else %}—{% endif %}</dd>
   </dl>
+  <h2>{{ _("Parameters") }}</h2>
+  {% if params is none %}
+  <p>{{ _("The parameter values are hidden because the script's secrets cannot be read to mask them.") }}</p>
+  {% elif params %}
+  <dl class="facts params">
+    {% for param in params %}
+    <dt><code>{{ param.name }}</code></dt>
+    <dd>{% if param.text %}<code class="param-value">{{ param.text }}</code>{% else %}<em>{{ _("(empty)") }}</em>{% endif %}</dd>
+    {% endfor %}
+  </dl>
+  {% else %}
+  <p>{{ _("This run has no parameters.") }}</p>
+  {% endif %}
+  {% if param_errors %}
+  <div class="error" role="alert">
+    <p>{{ ngettext("The run was not started: this stored value no longer fits the script.", "The run was not started: these stored values no longer fit the script.", param_errors | length) }}</p>
+    <ul>
+      {% for error in param_errors %}
+      <li>
+        {%- if error.name is none -%}
+        {{ _("The values are too long together: at most %(size)s KiB.", size=max_total_kib) }}
+        {%- elif error.code.value == "unknown" -%}
+        <code>{{ error.name }}</code>: {{ _("the script has no such parameter any more.") }}
+        {%- else -%}
+        <code>{{ error.name }}</code>: {{ param_error(error.code, max_value_kib) }}
+        {%- endif -%}
+      </li>
+      {% endfor %}
+    </ul>
+    <p><a href="{{ url_path('script_detail', script_id=run.script_id) }}">{{ _("Start a run with new values") }}</a></p>
+  </div>
+  {% endif %}
+  {{ form_problems(problems) }}
+  {% if can_rerun %}
+  <form method="post" action="{{ url_path('run_rerun', run_id=run.id) }}" class="rerun-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="secondary">{{ _("Run again with the same parameters") }}</button>
+  </form>
+  {% elif script_known %}
+  <p>{{ _("This run cannot be repeated until the script's script.yaml is fixed.") }}
+    <a href="{{ url_path('script_detail', script_id=run.script_id) }}">{{ _("Show the problems") }}</a></p>
+  {% else %}
+  <p>{{ _("This run cannot be repeated because the script no longer exists.") }}</p>
+  {% endif %}
   <h2>{{ _("Log") }}</h2>
   {% if live %}
   <pre class="run-log" tabindex="0"

@@ -914,3 +914,28 @@ async def test_default_keep_runs_comes_from_the_settings(harness: Harness) -> No
     await harness.registry.reload()
     runs = [await harness.run("plain") for _ in range(harness.settings.keep_runs_default + 1)]
     assert await run_ids(harness) == [run.id for run in runs[1:]]
+
+
+async def test_display_masker_masks_the_current_secret_values(harness: Harness) -> None:
+    (harness.settings.config_dir / "secrets.env").write_text(f"TOKEN={SECRET}\nOTHER=x\n")
+    harness.add_script("leaky", "true\n", secrets=["TOKEN", "GONE"])
+    await harness.registry.reload()
+    masker = await harness.service.display_masker("leaky")
+    assert masker is not None
+    # GONE is missing from secrets.env: there is no value of it to mask.
+    assert masker.mask(f"value {SECRET}") == f"value {MASK}"
+
+
+async def test_display_masker_is_none_when_secrets_are_not_known(harness: Harness) -> None:
+    secrets = harness.settings.config_dir / "secrets.env"
+    secrets.write_text("PIN=123\n")
+    harness.add_script("pin", "true\n", secrets=["PIN"])
+    (harness.scripts_dir / "broken").mkdir()
+    (harness.scripts_dir / "broken" / "script.yaml").write_text("name: Broken\n")
+    await harness.registry.reload()
+    assert await harness.service.display_masker("nope") is None
+    assert await harness.service.display_masker("broken") is None
+    # A secret too short to mask could be shown.
+    assert await harness.service.display_masker("pin") is None
+    secrets.write_bytes(b"PIN=\xff\xfe\n")
+    assert await harness.service.display_masker("pin") is None

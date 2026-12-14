@@ -59,7 +59,7 @@ External services: the Docker host (SSH), configured event sinks such as Seq (HT
 
 ## 3. Run lifecycle
 
-1. **Trigger**: manual (UI), cron, one-time, or webhook (M2).
+1. **Trigger**: manual (UI), cron, one-time, or webhook (M2). "Run again" on a run's page is a manual run with that run's stored parameters, checked against the current `script.yaml` like any other request: values that no longer fit are reported and start nothing (they are never dropped or replaced by defaults).
 2. The request is checked (valid manifest, known parameters of the right type, every listed secret available); a rejected request creates no run. A run row is created. The concurrency policy is checked: if the script is already running, the new run is skipped (`skip`) or waits (`queue`).
    - `skip`: the run is recorded with status `skipped` (with its trigger and parameters, never started) and event `RunSkipped` is emitted. A script counts as running while it has a `running` or `queued` run.
    - `queue`: the run is recorded `queued` and starts when every earlier run of the script has ended, in the order the requests arrived. It keeps the `script.yaml` it was checked against, but its secrets are read again when it starts, so edits made meanwhile apply; a secret missing by then fails the run (`RunFailed`, exit code 127). On shutdown, queued runs are marked `interrupted` and never start.
@@ -263,7 +263,8 @@ The panel executes arbitrary code by design. It is protected by access control, 
 - Language switcher on every page, including the login page (§10).
 - Scripts: list with status of the last run, next scheduled run, "Run" button.
 - Script detail: description, parameter form, schedule, one-time run form (date/time), run history.
-- Run detail: status, trigger, timings, exit code, live log (SSE), output files (M2).
+- Runs: every run, newest first, filtered by script and status (query parameters, so filters work without JavaScript), paged by run id ("Older runs").
+- Run detail: status, trigger, target, parameters, timings, exit code, live log (SSE), "Run again with the same parameters", output files (M2). Parameter values are shown with the script's current secret values masked; when those cannot be read (the script is gone, its `script.yaml` is invalid, `secrets.env` cannot be read, a secret is too short to be masked), the values are hidden.
 - Editor (M2): files of a script, create from template, Git history.
 
 Mobile-first: everything usable on a 380 px wide screen.

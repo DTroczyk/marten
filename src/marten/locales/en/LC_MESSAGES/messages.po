@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 15:56+0000\n"
+"POT-Creation-Date: 2026-12-14 16:06+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -222,6 +222,7 @@ msgid ""
 msgstr ""
 
 #: src/marten/web/templates/_param_fields.html
+#: src/marten/web/templates/run.html
 #, python-format
 msgid "The values are too long together: at most %(size)s KiB."
 msgstr ""
@@ -246,11 +247,12 @@ msgstr ""
 msgid "Run"
 msgstr ""
 
-#: src/marten/web/templates/_runs.html
+#: src/marten/web/templates/_runs.html src/marten/web/templates/runs.html
 msgid "Script"
 msgstr ""
 
 #: src/marten/web/templates/_runs.html src/marten/web/templates/run.html
+#: src/marten/web/templates/runs.html
 msgid "Status"
 msgstr ""
 
@@ -267,7 +269,23 @@ msgid "Duration"
 msgstr ""
 
 #: src/marten/web/templates/_runs.html
+msgid "No runs match these filters."
+msgstr ""
+
+#: src/marten/web/templates/_runs.html
 msgid "No runs yet."
+msgstr ""
+
+#: src/marten/web/templates/_runs.html
+msgid "Pages of runs"
+msgstr ""
+
+#: src/marten/web/templates/_runs.html
+msgid "Newest runs"
+msgstr ""
+
+#: src/marten/web/templates/_runs.html
+msgid "Older runs"
 msgstr ""
 
 #: src/marten/web/templates/_script_list.html
@@ -275,7 +293,7 @@ msgstr ""
 msgid "Invalid manifest"
 msgstr ""
 
-#: src/marten/web/templates/_script_list.html
+#: src/marten/web/templates/_script_list.html src/marten/web/templates/run.html
 #: src/marten/web/templates/script.html
 msgid "Target"
 msgstr ""
@@ -366,6 +384,54 @@ msgid "Exit code"
 msgstr ""
 
 #: src/marten/web/templates/run.html
+msgid "Parameters"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid ""
+"The parameter values are hidden because the script's secrets cannot be "
+"read to mask them."
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "(empty)"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "This run has no parameters."
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "The run was not started: this stored value no longer fits the script."
+msgid_plural "The run was not started: these stored values no longer fit the script."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/marten/web/templates/run.html
+msgid "the script has no such parameter any more."
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Start a run with new values"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Run again with the same parameters"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "This run cannot be repeated until the script's script.yaml is fixed."
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Show the problems"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "This run cannot be repeated because the script no longer exists."
+msgstr ""
+
+#: src/marten/web/templates/run.html
 msgid "Log"
 msgstr ""
 
@@ -387,6 +453,26 @@ msgstr ""
 
 #: src/marten/web/templates/run.html
 msgid "No output."
+msgstr ""
+
+#: src/marten/web/templates/runs.html
+msgid "Filter runs"
+msgstr ""
+
+#: src/marten/web/templates/runs.html
+msgid "All scripts"
+msgstr ""
+
+#: src/marten/web/templates/runs.html
+msgid "All statuses"
+msgstr ""
+
+#: src/marten/web/templates/runs.html
+msgid "Filter"
+msgstr ""
+
+#: src/marten/web/templates/runs.html
+msgid "Clear filters"
 msgstr ""
 
 #: src/marten/web/templates/script.html
