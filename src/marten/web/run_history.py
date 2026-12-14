@@ -13,9 +13,7 @@ from typing import Any
 from marten.db.models import RunStatus
 from marten.masking import Masker
 from marten.runner.params import format_param
-
-MAX_RUN_ID = 2**63 - 1
-"""Largest ``before`` value taken; larger numbers do not fit a database integer."""
+from marten.web.ids import parse_database_id
 
 
 @dataclass(frozen=True)
@@ -43,13 +41,6 @@ class RunFilters:
         return params
 
 
-def _parse_before(text: str) -> int | None:
-    if not text.isascii() or not text.isdigit():
-        return None
-    value = int(text)
-    return value if 0 < value <= MAX_RUN_ID else None
-
-
 def parse_run_filters(query: Mapping[str, str], scripts: Collection[str]) -> RunFilters:
     """Read the filters from the query parameters ``script``, ``status`` and ``before``.
 
@@ -61,7 +52,7 @@ def parse_run_filters(query: Mapping[str, str], scripts: Collection[str]) -> Run
     return RunFilters(
         script=script if script in scripts else None,
         status=RunStatus(status) if status in set(RunStatus) else None,
-        before=_parse_before(query.get("before", "")),
+        before=parse_database_id(query.get("before", "")),
     )
 
 

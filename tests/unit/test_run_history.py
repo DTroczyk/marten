@@ -4,8 +4,8 @@ import pytest
 
 from marten.db.models import RunStatus
 from marten.masking import MASK, Masker
+from marten.web.ids import MAX_DATABASE_ID
 from marten.web.run_history import (
-    MAX_RUN_ID,
     RunFilters,
     ShownParam,
     parse_run_filters,
@@ -39,7 +39,8 @@ def test_known_values_are_taken() -> None:
         {"before": "-5"},
         {"before": "1e3"},
         {"before": "٣"},  # a digit, but not an ASCII one
-        {"before": str(MAX_RUN_ID + 1)},
+        {"before": str(MAX_DATABASE_ID + 1)},
+        {"before": "1" * 5000},
         {"status": "RunStatus.FAILED"},
     ],
 )
@@ -48,7 +49,7 @@ def test_values_that_do_not_fit_are_ignored(query: dict[str, str]) -> None:
 
 
 def test_largest_run_id_is_taken() -> None:
-    assert parse_run_filters({"before": str(MAX_RUN_ID)}, SCRIPTS).before == MAX_RUN_ID
+    assert parse_run_filters({"before": str(MAX_DATABASE_ID)}, SCRIPTS).before == MAX_DATABASE_ID
 
 
 def test_paging_alone_is_not_an_active_filter() -> None:

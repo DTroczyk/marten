@@ -264,7 +264,7 @@ The panel executes arbitrary code by design. It is protected by access control, 
 - Scripts: list with status of the last run, next scheduled run, "Run" button.
 - Script detail: description, parameter form, schedule, one-time run form (date/time), run history.
 - Runs: every run, newest first, filtered by script and status (query parameters, so filters work without JavaScript), paged by run id ("Older runs").
-- Run detail: status, trigger, target, parameters, timings, exit code, live log (SSE), "Run again with the same parameters", output files (M2). Parameter values are shown with the script's current secret values masked; when those cannot be read (the script is gone, its `script.yaml` is invalid, `secrets.env` cannot be read, a secret is too short to be masked), the values are hidden.
+- Run detail: status, trigger, target, parameters, timings, exit code, live log (SSE), "Run again with the same parameters", output files (M2). Parameter values (here and in pending one-time runs) are shown with the script's current secret values and the app's secret settings masked; when those cannot be read (the script is gone, its `script.yaml` is invalid, `secrets.env` cannot be read, a secret is too short to be masked), the values are hidden.
 - Editor (M2): files of a script, create from template, Git history.
 
 Mobile-first: everything usable on a 380 px wide screen.

@@ -349,3 +349,21 @@ def load_settings() -> Settings:
     except ValidationError as exc:
         problems = [line for error in exc.errors(include_input=False) for line in _describe(error)]
         raise ConfigurationError(problems) from None
+
+
+def secret_setting_values(settings: Settings) -> dict[str, str]:
+    """The app's own secret values by variable name, masked in events and shown run data as a
+    safety net.
+
+    Each URL in ``NOTIFY_URLS`` is a secret of its own too, since it can appear alone.
+    """
+    secrets: dict[str, str] = {}
+    for name in SECRET_FIELDS:
+        value = getattr(settings, name)
+        if value is not None:
+            secrets[name.upper()] = value.get_secret_value()
+    notify_urls = secrets.get("NOTIFY_URLS", "").split(",")
+    for number, url in enumerate(notify_urls, start=1):
+        if url.strip():
+            secrets[f"NOTIFY_URLS item {number}"] = url.strip()
+    return secrets

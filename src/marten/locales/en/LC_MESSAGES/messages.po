@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 16:06+0000\n"
+"POT-Creation-Date: 2026-12-14 16:17+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -168,6 +168,13 @@ msgstr ""
 msgid ""
 "The one-time run was not cancelled: it has already started, was skipped "
 "or was cancelled."
+msgstr ""
+
+#: src/marten/web/templates/_one_time_runs.html
+#: src/marten/web/templates/run.html
+msgid ""
+"The parameter values are hidden because the script's secrets cannot be "
+"read to mask them."
 msgstr ""
 
 #: src/marten/web/templates/_one_time_runs.html
@@ -385,12 +392,6 @@ msgstr ""
 
 #: src/marten/web/templates/run.html
 msgid "Parameters"
-msgstr ""
-
-#: src/marten/web/templates/run.html
-msgid ""
-"The parameter values are hidden because the script's secrets cannot be "
-"read to mask them."
 msgstr ""
 
 #: src/marten/web/templates/run.html

@@ -33,9 +33,10 @@ from marten.runner.params import (
     ParamError,
 )
 from marten.runner.service import RunService
+from marten.web.ids import parse_database_id
 from marten.web.rendering import render
 from marten.web.run_form import FormProblem, form_problems
-from marten.web.run_history import RunFilters, parse_run_filters, shown_params
+from marten.web.run_history import RunFilters, ShownParam, parse_run_filters, shown_params
 from marten.web.sse import KEEPALIVE_COMMENT, sse_event
 from marten.web.urls import url_path
 
@@ -123,6 +124,12 @@ async def _load_run(request: Request, run_id: int) -> Run | None:
         return await session.get(Run, run_id)
 
 
+async def _find_run(request: Request, run_id: str) -> Run | None:
+    """The run whose id is the URL text ``run_id``; ``None`` also for text that is no id."""
+    parsed = parse_database_id(run_id)
+    return await _load_run(request, parsed) if parsed is not None else None
+
+
 async def _run_page(
     request: Request,
     run: Run,
@@ -145,14 +152,17 @@ async def _run_page(
         settings: Settings = request.app.state.settings
         path = log_path(settings.data_dir, run.script_id, run.id)
         log_text = await asyncio.to_thread(load_log, path)
-    masker = await runs.display_masker(run.script_id)
+    params: list[ShownParam] | None = []
+    if run.params:
+        masker = await runs.display_masker(run.script_id)
+        params = shown_params(run.params, masker) if masker is not None else None
     entry = _registry(request).get(run.script_id)
     context = {
         "run": run,
         "live": live,
         "log_text": log_text,
         "section": "runs",
-        "params": shown_params(run.params, masker) if masker is not None else None,
+        "params": params,
         "can_rerun": entry is not None and entry.valid,
         "script_known": entry is not None,
         "param_errors": list(param_errors),
@@ -163,25 +173,25 @@ async def _run_page(
     return render(request, "run.html", context, status_code=status_code)
 
 
-@router.get("/runs/{run_id:int}", name="run_detail")
-async def run_detail(request: Request, run_id: int) -> Response:
+@router.get("/runs/{run_id}", name="run_detail")
+async def run_detail(request: Request, run_id: str) -> Response:
     """Status, trigger, target, parameters, timings and exit code of a run, with its log
     (live while active) and a button to run it again."""
-    run = await _load_run(request, run_id)
+    run = await _find_run(request, run_id)
     if run is None:
         return render(request, "not_found.html", status_code=404)
     return await _run_page(request, run)
 
 
-@router.post("/runs/{run_id:int}/rerun", name="run_rerun")
-async def rerun(request: Request, run_id: int) -> Response:
+@router.post("/runs/{run_id}/rerun", name="run_rerun")
+async def rerun(request: Request, run_id: str) -> Response:
     """Start a manual run of the same script with the run's parameters and go to it (303).
 
     The stored values are checked against the script's current manifest like any other run
     request. When the script is gone or its manifest is invalid (409), the values no longer
     fit (422) or the run cannot start (409), the run page explains why and nothing starts.
     """
-    run = await _load_run(request, run_id)
+    run = await _find_run(request, run_id)
     if run is None:
         return render(request, "not_found.html", status_code=404)
     entry = _registry(request).get(run.script_id)
@@ -197,22 +207,22 @@ async def rerun(request: Request, run_id: int) -> Response:
     return RedirectResponse(url_path(request, "run_detail", run_id=new_id), status_code=303)
 
 
-@router.get("/runs/{run_id:int}/log/stream", name="run_log_stream")
-async def run_log_stream(request: Request, run_id: int) -> Response:
+@router.get("/runs/{run_id}/log/stream", name="run_log_stream")
+async def run_log_stream(request: Request, run_id: str) -> Response:
     """The run's log as Server-Sent Events: ``log`` events, then ``end`` with the status.
 
     ``log`` carries lines of the log file; ``end`` is sent when the run has ended. When the
     reader falls behind the stream closes without ``end``, and the browser reconnects and
     receives the whole log again.
     """
-    run = await _load_run(request, run_id)
+    run = await _find_run(request, run_id)
     if run is None:
         raise HTTPException(status_code=404)
     settings: Settings = request.app.state.settings
     runs = _run_service(request)
-    items = follow_log(log_path(settings.data_dir, run.script_id, run.id), runs.live_log(run_id))
+    items = follow_log(log_path(settings.data_dir, run.script_id, run.id), runs.live_log(run.id))
     return StreamingResponse(
-        _log_events(request, run_id, items), media_type="text/event-stream", headers=SSE_HEADERS
+        _log_events(request, run.id, items), media_type="text/event-stream", headers=SSE_HEADERS
     )
 
 

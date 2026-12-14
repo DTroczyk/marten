@@ -5,7 +5,7 @@ import html as html_lib
 import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,7 @@ from marten.db.models import Run, RunStatus, RunTrigger
 from marten.main import create_app
 from marten.web import runs as runs_module
 from marten.web.i18n import LANGUAGE_COOKIE
+from tests.conftest import VALID_KEY
 from tests.integration.test_auth import PASSWORD_HASH, running, sign_in
 from tests.integration.test_run_pages import PREFIX, Panel
 
@@ -165,6 +166,8 @@ async def test_scripts_that_are_gone_can_still_be_chosen(history: History) -> No
     [
         {"script": "nope", "status": "bogus", "before": "x"},
         {"script": "<script>", "status": "'\"", "before": "99999999999999999999999"},
+        {"before": "1" * 5000},
+        {"before": str(2**63)},
         {"before": "-1"},
     ],
 )
@@ -383,3 +386,53 @@ async def test_run_again_requires_authentication(history_env: pytest.MonkeyPatch
     assert response.status_code == 401
     assert page.status_code == 303
     assert page.headers["location"].startswith(f"{PREFIX}/login?next=")
+
+
+# Ids that cannot be database ids
+
+
+@pytest.mark.parametrize("run_id", [str(2**63), "1" * 5000, "0", "abc"])
+async def test_ids_that_cannot_be_runs_are_a_404(history: History, run_id: str) -> None:
+    page = await history.client.get(f"{PREFIX}/runs/{run_id}")
+    assert page.status_code == 404
+    assert "Not found" in page.text
+    rerun = await history.client.post(
+        f"{PREFIX}/runs/{run_id}/rerun", data={"csrf_token": history.token}
+    )
+    assert rerun.status_code == 404
+    stream = await history.client.get(f"{PREFIX}/runs/{run_id}/log/stream")
+    assert stream.status_code == 404
+    assert await history.count() == 0
+
+
+# Masking beyond the run page
+
+
+async def test_app_secret_settings_are_masked_in_parameters(history: History) -> None:
+    run_id = await history.add_run("hello", RunStatus.SUCCEEDED, {"note": f"key={VALID_KEY}"})
+    html = (await history.client.get(f"{PREFIX}/runs/{run_id}")).text
+    assert '<code class="param-value">key=***</code>' in html
+    assert VALID_KEY not in html
+
+
+async def test_run_without_parameters_reads_no_secrets(history: History) -> None:
+    run_id = await history.add_run("secret", RunStatus.SUCCEEDED)
+    (history.config_dir / "secrets.env").write_bytes(b"TOKEN=\xff\n")
+    html = (await history.client.get(f"{PREFIX}/runs/{run_id}")).text
+    assert "This run has no parameters." in html
+    assert "The parameter values are hidden" not in html
+
+
+async def test_secret_values_in_pending_one_time_runs_are_masked(history: History) -> None:
+    run_at = datetime.now(UTC) + timedelta(days=1)
+    scheduler = history.app.state.scheduler
+    # Masked before it is shortened, so no part of the secret survives the cut.
+    await scheduler.create_one_time_run("secret", run_at, {"title": f"{'x' * 30}{SECRET}"})
+    html = (await history.client.get(f"{PREFIX}/scripts/secret")).text
+    assert f"<code>title={'x' * 30}***</code>" in html
+    assert SECRET[:6] not in html
+
+    (history.config_dir / "secrets.env").write_bytes(b"TOKEN=\xff\n")
+    hidden = (await history.client.get(f"{PREFIX}/scripts/secret")).text
+    assert "The parameter values are hidden" in hidden
+    assert "<code>title=" not in hidden
