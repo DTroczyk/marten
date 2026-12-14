@@ -8,7 +8,8 @@ services:
       - shared:/shared
 
   tests:
-    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+    # The same uv image as the other Docker targets; make test-ssh passes UV_IMAGE.
+    image: ${UV_IMAGE:?run the tests with make test-ssh}
     depends_on:
       sshd:
         condition: service_healthy
@@ -19,13 +20,23 @@ services:
       UV_CACHE_DIR: /repo/.uv-cache
       UV_PROJECT_ENVIRONMENT: /tmp/venv
       UV_LINK_MODE: copy
+      COVERAGE_FILE: /tmp/.coverage
       MARTEN_TEST_SSH_HOST: sshd
       MARTEN_TEST_SSH_SHARED: /shared
     volumes:
       - ../..:/repo
       - shared:/shared:ro
     working_dir: /repo
-    command: sh -c "uv sync --locked -q && uv run --no-sync pytest -m ssh tests/integration"
+    # Prints the coverage of the runner, as ssh.py is only exercised here.
+    command:
+      - sh
+      - -c
+      - >-
+        uv sync --locked -q
+        && uv run --no-sync coverage run -m pytest -m ssh tests/integration;
+        status=$$?;
+        uv run --no-sync coverage report --include="*/marten/runner/*";
+        exit $$status
 
 volumes:
   shared:

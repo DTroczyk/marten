@@ -1,0 +1,3 @@
+#!/bin/bash
+# Login shell of the test user "jobs": bash with job control enabled.
+exec /bin/bash -m "$@"

@@ -21,6 +21,7 @@ from marten.runner.ssh import (
     SshExecutor,
     _GroupMarker,
     build_remote_command,
+    recorded_exit_code,
     remote_environment,
 )
 from tests.processes import wait_until_dead
@@ -89,6 +90,7 @@ async def test_the_marker_reports_the_process_group_of_the_command(tmp_path: Pat
     _, lines = await run_locally(command, tmp_path)
     markers = [line for line in lines if line.startswith(MARKER)]
     assert len(markers) == 1
+    assert lines[0] == markers[0]
     pgid = markers[0].removeprefix(f"{MARKER} ")
     assert without_marker(lines) == [pgid]
 
@@ -153,6 +155,12 @@ async def test_group_marker_is_taken_out_once() -> None:
         ("stdout", f"{MARKER} x1"),
         ("stdout", f"{MARKER} 456"),
     ]
+
+
+@pytest.fixture(autouse=True)
+def local_user_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """asyncssh needs the app's user name; the test container may have no passwd entry."""
+    monkeypatch.setenv("USER", "marten-tests")
 
 
 def free_port() -> int:
@@ -220,10 +228,52 @@ async def test_connection_refused(tmp_path: Path) -> None:
     assert message.startswith(f"cannot connect to host 'host' (127.0.0.1:{port})")
 
 
-async def test_unknown_local_user_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("error", [KeyError, OSError])
+async def test_unknown_local_user_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
     def no_user() -> str:
-        raise KeyError
+        raise error
 
     monkeypatch.setattr("getpass.getuser", no_user)
     message = await start_error(make_host(tmp_path, port=free_port()))
     assert message.endswith("the app's user name is unknown (set USER)")
+
+
+async def test_other_invalid_settings_get_a_generic_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def invalid(*args: object, **kwargs: object) -> None:
+        msg = "sentinel detail /config/ssh/id_ed25519"
+        raise ValueError(msg)
+
+    monkeypatch.setattr(asyncssh, "connect", invalid)
+    message = await start_error(make_host(tmp_path))
+    assert message == "invalid SSH settings for host 'host' (127.0.0.1:22)"
+
+
+@pytest.mark.parametrize(
+    ("status", "recorded"),
+    [(0, 0), (1, 1), (128, 128), (130, -2), (143, -15), (137, -9), (255, 255)],
+)
+def test_signal_statuses_are_recorded_as_negative_signal_numbers(
+    status: int, recorded: int
+) -> None:
+    assert recorded_exit_code(status) == recorded
+
+
+def job_control_shell(tmp_path: Path) -> str:
+    """A login shell that enables job control, as ``set -m`` in a startup file would."""
+    shell = tmp_path / "job-control-shell"
+    shell.write_text('#!/bin/bash\nexec /bin/bash -m "$@"\n')
+    shell.chmod(0o755)
+    return str(shell)
+
+
+async def test_job_control_in_the_login_shell_keeps_status_and_group(tmp_path: Path) -> None:
+    shell = job_control_shell(tmp_path)
+    command = build_remote_command("cut -d ' ' -f 5 /proc/$$/stat; exit 3", {}, MARKER)
+    exit_code, lines = await run_locally(command, tmp_path, shell)
+    assert exit_code == 3
+    assert lines[0].startswith(MARKER)
+    assert without_marker(lines) == [lines[0].removeprefix(f"{MARKER} ")]

@@ -221,3 +221,45 @@ async def test_connection_refused(tmp_path: Path) -> None:
     host = host_config(tmp_path, "runner", known_hosts="", port=2)
     message = await start_error(host)
     assert message.startswith(f"cannot connect to host 'host' ({SSH_HOST}:2)")
+
+
+async def test_script_handling_sigterm_records_its_own_exit_status(host: HostConfig) -> None:
+    command = "trap 'echo stopping; exit 0' TERM; echo ready; sleep 300 & wait"
+    result, output = await run(host, command, seconds=1.0)
+    assert result == ExecutionResult(exit_code=0, timed_out=True)
+    assert output.texts() == ["ready", "stopping"]
+
+
+async def test_lost_connection_ends_the_run_with_255(host: HostConfig) -> None:
+    # The command's parent is the wrapper; the wrapper's parent is the sshd session process.
+    command = "echo started; kill -s KILL $(cut -d ' ' -f 4 /proc/$PPID/stat); sleep 5"
+    result, output = await run(host, command)
+    assert result == ExecutionResult(exit_code=255)
+    assert output.texts() == ["started"]
+    [message] = output.texts("stderr")
+    assert message.startswith("marten: ")
+    assert f"host 'host' ({SSH_HOST}:22)" in message
+
+
+@pytest.fixture
+def job_control_host(tmp_path: Path) -> HostConfig:
+    """The test server as a user whose login shell has job control enabled."""
+    known_hosts = known_hosts_for(SHARED / "host_key.pub")
+    return host_config(tmp_path, "jobs", known_hosts=known_hosts)
+
+
+async def test_job_control_in_the_login_shell_keeps_the_exit_status(
+    job_control_host: HostConfig,
+) -> None:
+    result, output = await run(job_control_host, "echo started; sleep 0.5; exit 3")
+    assert result == ExecutionResult(exit_code=3)
+    assert output.texts() == ["started"]
+
+
+async def test_job_control_in_the_login_shell_still_times_out_the_command(
+    job_control_host: HostConfig,
+) -> None:
+    result, output = await run(job_control_host, "echo $$; exec sleep 300", seconds=1.0)
+    assert result == ExecutionResult(exit_code=-15, timed_out=True)
+    [pid] = output.texts()
+    assert await remote_pid_is_gone(job_control_host, pid)

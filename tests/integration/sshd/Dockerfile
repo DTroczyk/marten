@@ -8,9 +8,12 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /etc/ssh/ssh_host_*
 
-# Two users that differ only in their login shell: bash and dash (/bin/sh).
+# Users that differ only in their login shell: bash, dash (/bin/sh) and bash with job
+# control enabled (as `set -m` in a startup file would).
+COPY --chmod=0755 job-control-shell /usr/local/bin/job-control-shell
 RUN useradd --create-home --shell /bin/bash --password '*' runner \
-    && useradd --create-home --shell /bin/sh --password '*' posix
+    && useradd --create-home --shell /bin/sh --password '*' posix \
+    && useradd --create-home --shell /usr/local/bin/job-control-shell --password '*' jobs
 
 COPY sshd_config /etc/ssh/sshd_config.d/marten-tests.conf
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/entrypoint.sh

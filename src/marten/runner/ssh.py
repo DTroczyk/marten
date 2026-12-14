@@ -8,18 +8,23 @@ The remote command is ``run.command`` exactly as the owner wrote it, run by the 
 user's login shell. It gets ``RUN_ID``, ``RUN_TRIGGER`` and the ``PARAM_*`` variables as
 ``KEY=<shell-quoted value>`` prefixes; secrets and ``RUN_OUTPUT_DIR`` are never sent
 (spec §4). The command starts in its own process group through ``setsid`` (util-linux on
-the host). The wrapper reports the group id on stdout (a marker line the executor removes)
-and kills what is left of the group when the command exits, so background processes end
-with the run like local ones. On timeout or shutdown the executor signals the group over a
-second channel of the same connection: SIGTERM, then SIGKILL after the grace period.
+the host). The new session reports its group id on stdout (a marker line the executor
+removes), and the wrapper kills what is left of the group when the command exits, so
+background processes end with the run like local ones. On timeout or shutdown the executor
+signals the group over a second channel of the same connection: SIGTERM, then SIGKILL
+after the grace period.
 
 Failing to connect (refused, unknown host key, rejected key) is a
 :class:`~marten.runner.errors.RunStartError`, recorded like a local start failure. Losing
 the connection during a run ends it with exit code 255, as ``ssh`` does.
+
+asyncssh logs every channel's command (with the parameter values in it) at INFO level;
+:func:`~marten.logging_setup.configure_logging` raises its logger to WARNING.
 """
 
 import asyncio
 import contextlib
+import getpass
 import logging
 import re
 import shlex
@@ -83,7 +88,15 @@ def build_remote_command(command: str, environment: Mapping[str, str], marker: s
     Every value is quoted with :func:`shlex.quote`, so the remote shell receives it
     unchanged. ``command`` is passed as one quoted argument to the login shell
     (``$SHELL -c``), which interprets it exactly once, as ``ssh host '<command>'`` would.
-    The line ``<marker> <pgid>`` reports the command's process group on stdout.
+    The new session itself prints ``<marker> <pgid>`` (its own ``$$``) on stdout before
+    the command starts, then ``exec``s the command, so the reported id is the group the
+    command runs in.
+
+    Job control is switched off first (``set +m``), whatever the user's shell startup
+    files enable: a background job then stays in the wrapper's process group, so it is not
+    a group leader and ``setsid`` does not need to fork. ``$!`` is therefore the new
+    group's id, which the wrapper kills when the command has exited. ``setsid -w`` keeps
+    the exit status right even if ``setsid`` forked anyway.
     """
     assignments: list[str] = []
     for name, value in environment.items():
@@ -94,14 +107,45 @@ def build_remote_command(command: str, environment: Mapping[str, str], marker: s
     if not re.fullmatch(r"\w+", marker, re.ASCII):
         msg = "the marker must consist of letters, digits and underscores"
         raise ValueError(msg)
-    start = " ".join([*assignments, 'setsid "${SHELL:-/bin/sh}" -c', shlex.quote(command)])
+    session = f'echo "{marker} $$"; exec "${{SHELL:-/bin/sh}}" -c "$1"'
+    start = " ".join(
+        [
+            *assignments,
+            'setsid -w "${SHELL:-/bin/sh}" -c',
+            shlex.quote(session),
+            "sh",
+            shlex.quote(command),
+        ]
+    )
     return (
-        f"{start} & pid=$!; "
-        f'echo "{marker} $pid"; '
+        f"set +m; {start} & pid=$!; "
         'wait "$pid"; status=$?; '
         'kill -s KILL -- "-$pid" 2>/dev/null; '
         'exit "$status"'
     )
+
+
+def recorded_exit_code(status: int) -> int:
+    """The exit code recorded for a remote exit ``status``, as for a local process.
+
+    A shell reports a command killed by signal n as 128+n; it is recorded as -n.
+    """
+    if 128 < status < 128 + signal.NSIG:
+        return -(status - 128)
+    return status
+
+
+def _check_local_user_name(where: str) -> None:
+    """Raise :class:`RunStartError` if the app's own user name is unknown.
+
+    asyncssh needs it even when ``SSH_USER`` is set; a container started with a user id
+    that has no passwd entry and no ``USER`` variable has none.
+    """
+    try:
+        getpass.getuser()
+    except (KeyError, OSError):  # Python 3.13 raises OSError instead of KeyError
+        msg = f"cannot connect to {where}: the app's user name is unknown (set USER)"
+        raise RunStartError(msg) from None
 
 
 class _RemoteProcess(asyncssh.SSHClientProcess[bytes]):
@@ -190,7 +234,8 @@ class SshExecutor:
             process = await self._start(connection, command)
             try:
                 return await self._follow(connection, process, marker, request.timeout, on_line)
-            except asyncssh.Error as exc:
+            except (asyncssh.Error, OSError) as exc:
+                # A reset transport surfaces from the readers as a plain OSError.
                 await on_line("stderr", f"marten: lost the connection to {self._where}: {exc}")
                 return ExecutionResult(exit_code=SSH_ERROR_EXIT_CODE)
             finally:
@@ -218,6 +263,7 @@ class SshExecutor:
         except ValueError:
             msg = f"the known_hosts file of {self._where} is not valid"
             raise RunStartError(msg) from None
+        _check_local_user_name(self._where)
         return client_key, known_hosts
 
     async def _connect(self) -> asyncssh.SSHClientConnection:
@@ -253,9 +299,7 @@ class SshExecutor:
         except TimeoutError:
             msg = f"connecting to {self._where} timed out"
         except ValueError:
-            # asyncssh needs the app's own user name even when SSH_USER is set; a container
-            # started with a user id that has no passwd entry and no USER variable has none.
-            msg = f"cannot connect to {self._where}: the app's user name is unknown (set USER)"
+            msg = f"invalid SSH settings for {self._where}"
         except OSError as exc:
             msg = f"cannot connect to {self._where}: {exc.strerror or exc}"
         raise RunStartError(msg) from None
@@ -290,7 +334,9 @@ class SshExecutor:
         )
         try:
             try:
-                timeout_exit_code = await self._wait(connection, process, group, readers, seconds)
+                timeout_exit_code = await self._wait(
+                    connection, process, group, readers, seconds, on_line
+                )
                 await self._drain(readers)
             except BaseException:
                 readers.cancel()
@@ -299,7 +345,7 @@ class SshExecutor:
                 raise
         except BaseException:
             # Cancelled (shutdown), connection lost or an output callback failed.
-            await self._terminate(connection, process, group.pgid, self._cancel_grace)
+            await self._terminate(connection, process, group.pgid, self._cancel_grace, on_line)
             raise
         if timeout_exit_code is not None:
             return ExecutionResult(exit_code=timeout_exit_code, timed_out=True)
@@ -319,10 +365,13 @@ class SshExecutor:
         group: _GroupMarker,
         readers: _Readers,
         seconds: float,
+        on_line: LineCallback,
     ) -> int | None:
         """Wait for the command to exit; on timeout terminate it and return its exit code.
 
-        A failing output reader raises its error at once instead of after the exit.
+        The exit code is the status the command reported (see :func:`recorded_exit_code`),
+        or the fallback of :meth:`_terminate` if none arrived. A failing output reader
+        raises its error at once instead of after the exit.
         """
         exited = asyncio.create_task(process.exited.wait())
         watched: set[asyncio.Future[Any]] = {exited, readers}
@@ -334,7 +383,11 @@ class SshExecutor:
                         readers.result()  # raises the error of a failed reader
                         watched.discard(readers)
         except TimeoutError:
-            return await self._terminate(connection, process, group.pgid, self._kill_grace)
+            fallback = await self._terminate(
+                connection, process, group.pgid, self._kill_grace, on_line
+            )
+            status = process.returncode
+            return fallback if status is None else recorded_exit_code(status)
         finally:
             exited.cancel()
         return None
@@ -345,11 +398,13 @@ class SshExecutor:
         process: _RemoteProcess,
         pgid: int | None,
         grace: float,
+        on_line: LineCallback,
     ) -> int:
-        """SIGTERM the remote group, SIGKILL it after ``grace`` seconds; return the exit code.
+        """SIGTERM the remote group, SIGKILL it after ``grace`` seconds.
 
-        The exit code is the negative number of the signal that ended the command, as for
-        local runs, or 255 if the group was never reported and only the channel was closed.
+        Returns the exit code to record if the command reports no status: the negative
+        number of the last signal sent, or 255 if the group was never reported and only
+        the channel was closed (the command may then still be running on the host).
         """
         if process.exited.is_set():
             return -signal.SIGTERM
@@ -359,6 +414,14 @@ class SshExecutor:
                 "channel without signalling the command",
                 self._host.name,
             )
+            # The callback may be what failed; the warning above is logged either way.
+            with contextlib.suppress(Exception):
+                await on_line(
+                    "stderr",
+                    f"marten: the process group of the command on {self._where} was never "
+                    "reported; the channel was closed, but the command may still be running "
+                    "there",
+                )
             process.close()
             return SSH_ERROR_EXIT_CODE
         await self._signal(connection, pgid, signal.SIGTERM)

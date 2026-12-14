@@ -101,7 +101,8 @@ test-image: pull-base ## Run all checks in the image's test stage, then smoke-te
 
 .PHONY: test-ssh
 
-SSH_COMPOSE = docker compose -f tests/integration/compose.ssh.yaml
+# The tests container uses the same uv image as the other Docker targets.
+SSH_COMPOSE = UV_IMAGE=$(UV_IMAGE) docker compose -f tests/integration/compose.ssh.yaml
 
 test-ssh: ## SSH executor tests against a disposable SSH server container (needs Docker only)
 	docker pull -q debian:bookworm-slim
