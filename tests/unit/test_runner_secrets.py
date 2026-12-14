@@ -88,3 +88,27 @@ async def test_unreadable_or_undecodable_file_is_a_start_error(tmp_path: Path) -
     with pytest.raises(RunStartError, match="not valid UTF-8") as info:
         await SecretsEnvProvider(binary).get(["TOKEN"])
     assert "0xff" not in str(info.value)
+
+
+def test_lines_with_nul_are_skipped_without_their_content(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        assert parse_secrets(f"BAD={VALUE}\0x\nGOOD=1\n", source="t.env") == {"GOOD": "1"}
+    assert caplog.messages == ["t.env: line 1 contains a NUL character and is ignored"]
+    assert VALUE not in caplog.text
+
+
+def test_only_newlines_end_lines() -> None:
+    text = "A=one\x0btwo\x0cthree\x1cfour\x85five\u2028six\nB=x\r\nC=y\rz\n"
+    assert parse_secrets(text) == {
+        "A": "one\x0btwo\x0cthree\x1cfour\x85five\u2028six",
+        "B": "x",
+        "C": "y\rz",
+    }
+
+
+async def test_byte_order_mark_does_not_hide_the_first_key(tmp_path: Path) -> None:
+    path = tmp_path / "secrets.env"
+    path.write_bytes(b"\xef\xbb\xbfTOKEN=abcd\r\nC=y\rz\n")
+    assert await SecretsEnvProvider(path).get(["TOKEN", "C"]) == {"TOKEN": "abcd", "C": "y\rz"}

@@ -48,14 +48,19 @@ def parse_secrets(text: str, *, source: str = SECRETS_FILE) -> dict[str, str]:
     """Parse ``KEY=VALUE`` lines; blank lines and lines starting with ``#`` are ignored.
 
     Whitespace around keys and values is removed and one pair of surrounding quotes is
-    stripped; there is no interpolation or escaping. Malformed lines are skipped with a
-    warning naming ``source`` and the line number, never the line's content. A repeated key
+    stripped; there is no interpolation or escaping. Malformed lines and lines with a NUL
+    character are skipped with a warning naming ``source`` and the line number, never the
+    line's content. A repeated key
     keeps its last value.
     """
     secrets: dict[str, str] = {}
-    for number, line in enumerate(text.splitlines(), start=1):
-        stripped = line.strip()
+    # Only \n ends a line: splitlines() would also split on characters such as \x0c or \x85.
+    for number, line in enumerate(text.split("\n"), start=1):
+        stripped = line.rstrip("\r").strip()
         if not stripped or stripped.startswith("#"):
+            continue
+        if "\0" in stripped:
+            logger.warning("%s: line %d contains a NUL character and is ignored", source, number)
             continue
         key, separator, value = stripped.partition("=")
         key = key.strip()
@@ -77,7 +82,8 @@ class SecretsEnvProvider:
 
     def _read(self) -> dict[str, str]:
         try:
-            text = self._path.read_text(encoding="utf-8")
+            # Bytes, not read_text(): universal newlines would also end lines at a lone \r.
+            text = self._path.read_bytes().decode("utf-8-sig")
         except FileNotFoundError:
             return {}
         except UnicodeDecodeError:
