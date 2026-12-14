@@ -65,6 +65,11 @@ def test_short_secret_key_is_rejected(env: pytest.MonkeyPatch) -> None:
     assert problems(env) == ["APP_SECRET_KEY: must be at least 32 characters long"]
 
 
+def test_seq_api_key_too_short_to_mask_is_rejected(env: pytest.MonkeyPatch) -> None:
+    env.setenv("SEQ_API_KEY", "abc")
+    assert problems(env) == ["SEQ_API_KEY: must be at least 4 characters long"]
+
+
 @pytest.mark.parametrize(
     "raw",
     [

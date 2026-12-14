@@ -16,6 +16,8 @@ from marten.auth.sessions import SessionManager, new_session
 from marten.config import Settings
 from marten.db.engine import get_session
 from marten.db.types import utcnow
+from marten.events.dispatcher import EventDispatcher
+from marten.events.model import login_failed
 from marten.proxies import client_ip
 from marten.web.rendering import render
 from marten.web.security import CSRF_ERROR_DETAIL, public
@@ -107,6 +109,8 @@ async def login_submit(
             await record_failure(db, address, now)
             await db.commit()
             logger.warning("Failed login from %s", address)
+            events: EventDispatcher = request.app.state.events
+            events.emit(login_failed(address))
             return _login_page(request, next_path, "wrong_password", 401)
 
     # A new session with its own CSRF token; the login form token is discarded.

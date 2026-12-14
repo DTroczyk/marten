@@ -176,7 +176,7 @@ Common properties on every event: `Application`, `Script`, `RunId`, `Trigger`, `
 
 A shared dispatcher sits between the app and the sinks, so every sink behaves the same:
 
-- Secret values are masked before events are built; sinks never see unmasked values.
+- Secret values are masked before events are built; sinks never see unmasked values. Values shorter than 4 characters are not masked (they would garble ordinary text); a warning names the secret, never its value.
 - Events are delivered to each sink in batches every 1–2 s.
 - Each sink has its own bounded in-memory buffer (oldest dropped first, with a dropped-event counter written to the app log) and retries while its target is unavailable. One slow or failing sink does not delay the others.
 - Sink problems never fail a run and never block the event loop.
@@ -209,7 +209,7 @@ At startup, an unknown name in `EVENT_SINKS` or a listed sink with missing requi
 | `SCRIPTS_DIR` / `DATA_DIR` / `CONFIG_DIR` | no | defaults `/scripts`, `/data`, `/config` |
 | `KEEP_RUNS_DEFAULT` | no | default `3` |
 | `EVENT_SINKS` | no | comma-separated event sinks, e.g. `seq`; default empty (no central logging) |
-| `SEQ_URL`, `SEQ_API_KEY` | when `seq` is in `EVENT_SINKS` | `SEQ_URL` required; `SEQ_API_KEY` optional |
+| `SEQ_URL`, `SEQ_API_KEY` | when `seq` is in `EVENT_SINKS` | `SEQ_URL` required; `SEQ_API_KEY` optional, at least 4 characters (shorter values could not be masked) |
 | `SSH_HOST`, `SSH_PORT`, `SSH_USER` | for host scripts | define the host named `host` |
 | `SSH_KEY_PATH`, `SSH_KNOWN_HOSTS_PATH` | no | defaults under `/config/ssh/` |
 | `NOTIFY_URLS` | no | M2: comma-separated [Apprise](https://github.com/caronc/apprise) URLs, e.g. `discord://<webhook_id>/<webhook_token>`; notifications disabled when empty |
