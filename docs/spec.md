@@ -66,7 +66,7 @@ External services: the Docker host (SSH), configured event sinks such as Seq (HT
    - local `.py` → `uv run --no-project <command>` (a `pyproject.toml` in the scripts folder is ignored; dependencies come from PEP 723 metadata); local `.sh` → `bash <command>`; working directory = the script folder;
    - host → the `run.command` over SSH to the named host, as its configured user.
 5. stdout and stderr are streamed line by line to the log file, to connected browsers (SSE) and as `RunOutput` events.
-6. End: exit code and duration recorded; event `RunFinished`, `RunFailed` or `RunTimedOut`. On timeout the whole process group (or the remote command) is terminated: SIGTERM, then SIGKILL after 10 s. Processes a local script leaves running in its process group are killed when it exits.
+6. End: exit code and duration recorded; event `RunFinished`, `RunFailed` or `RunTimedOut`. On timeout the whole process group (or the remote command) is terminated: SIGTERM, then SIGKILL after 10 s. Processes a local script leaves running in its process group are killed when it exits; a process that leaves the group (e.g. with `setsid`) is not.
 7. Retention: runs beyond `keep_runs` for that script are deleted (database row, log file and outputs).
 
 If the app restarts, runs that were in progress are marked `interrupted`. Missed cron runs are **not** caught up.

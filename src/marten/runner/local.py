@@ -2,8 +2,8 @@
 
 The process starts from an argument list (never through a shell) in its own session, so
 it leads a new process group. Ending a run (timeout, shutdown, or simply the script
-exiting) always ends the whole group, so background processes started by the script
-cannot outlive its run.
+exiting) always ends the whole group, so background processes that stay in the group
+cannot outlive the run. A process that leaves the group (``setsid``, daemonizing) can.
 """
 
 import asyncio
@@ -13,6 +13,7 @@ import os
 import signal
 from asyncio.subprocess import Process
 from functools import partial
+from typing import Any
 
 from marten.manifest.model import resolve_local_command
 from marten.runner.errors import RunStartError
@@ -226,7 +227,7 @@ class LocalExecutor:
                 read_lines(stderr, "stderr", on_line, max_line_bytes=limit),
             )
             try:
-                timed_out = await self._wait(process, seconds)
+                timed_out = await self._wait(process, readers, seconds)
                 await self._drain(readers)
             except BaseException:
                 readers.cancel()
@@ -239,13 +240,26 @@ class LocalExecutor:
             raise
         return ExecutionResult(exit_code=await process.wait(), timed_out=timed_out)
 
-    async def _wait(self, process: Process, seconds: float) -> bool:
-        """Wait for the process to exit; return whether it had to be terminated."""
+    async def _wait(self, process: Process, readers: _Readers, seconds: float) -> bool:
+        """Wait for the process to exit; return whether it had to be terminated.
+
+        A failing output reader raises its error at once instead of after the exit: the
+        script would otherwise block on a full pipe until the timeout.
+        """
+        exited = asyncio.create_task(process.wait())
+        watched: set[asyncio.Future[Any]] = {exited, readers}
         try:
-            await asyncio.wait_for(process.wait(), seconds)
+            async with asyncio.timeout(seconds):
+                while not exited.done():
+                    done, _ = await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
+                    if readers in done:
+                        readers.result()  # raises the error of a failed reader
+                        watched.discard(readers)
         except TimeoutError:
             await self._terminate(process, self._kill_grace)
             return True
+        finally:
+            exited.cancel()
         # Background processes the script left behind end with its run.
         _signal_group(process.pid, signal.SIGKILL)
         return False

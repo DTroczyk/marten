@@ -201,10 +201,10 @@ async def test_cancelling_terminates_the_process_group(tmp_path: Path) -> None:
     assert await wait_until_dead(int((script_dir / "child.pid").read_text()))
 
 
-async def test_failing_output_callback_terminates_the_process(tmp_path: Path) -> None:
+async def test_failing_output_callback_terminates_the_process_at_once(tmp_path: Path) -> None:
     script_dir = tmp_path / "script"
     script_dir.mkdir()
-    (script_dir / "run.sh").write_text("echo $$ > main.pid\necho line\nexit 0\n")
+    (script_dir / "run.sh").write_text("echo $$ > main.pid\necho line\nsleep 300\n")
     request = ExecutionRequest(script_dir, "run.sh", base_environment(tmp_path), timeout=60)
 
     async def broken(stream: Stream, text: str) -> None:
@@ -212,7 +212,7 @@ async def test_failing_output_callback_terminates_the_process(tmp_path: Path) ->
         raise RuntimeError(msg)
 
     with pytest.raises(RuntimeError, match="callback failed"):
-        await FAST.run(request, broken)
+        await asyncio.wait_for(FAST.run(request, broken), 10)
     assert not is_alive(int((script_dir / "main.pid").read_text()))
 
 
@@ -249,3 +249,10 @@ async def test_scripts_cannot_read_the_environment_of_an_undumpable_app(tmp_path
         set_dumpable(1)
     assert before.texts() == ["readable"]
     assert after.texts() == ["denied"]
+
+
+async def test_script_closing_its_output_early_still_runs_to_the_end(tmp_path: Path) -> None:
+    body = "echo before\nexec >&- 2>&-\nsleep 0.3\nexit 5\n"
+    result, output = await run_script(tmp_path, body)
+    assert result == ExecutionResult(exit_code=5, timed_out=False)
+    assert output.texts() == ["before"]
