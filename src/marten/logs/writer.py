@@ -6,13 +6,20 @@ in worker threads, never on the event loop. A file that grows past :data:`COMPAC
 during a run, or is larger than :data:`KEEP_BYTES` when the run ends, keeps only its last
 :data:`KEEP_BYTES`, starting at a line boundary after :data:`TRUNCATION_MARKER`.
 
-Files are opened without following a symbolic link in the last path component, so a script
-(which runs as the same user) cannot redirect the log into another file or show one in the UI.
+Files are opened without following a symbolic link in their last path component: replacing
+``log.txt`` with a link cannot redirect the log into another file or show one in the UI. This
+is a safeguard, not isolation: scripts run as the same user and can still change the folders
+above the log (spec §7, scripts are trusted code).
+
+A write or compaction that has started in a thread always finishes before the next one
+starts, even when the task waiting for it is cancelled, so lines stay in order and two
+compactions never overlap.
 """
 
 import asyncio
 import logging
 import os
+from collections.abc import Callable
 from datetime import UTC
 from pathlib import Path
 
@@ -42,6 +49,27 @@ def format_line(line: OutputLine) -> str:
     """The log file form of ``line``, without the line break."""
     timestamp = line.timestamp.astimezone(UTC).isoformat(timespec="milliseconds")
     return f"{timestamp.removesuffix('+00:00')}Z {_STREAM_MARKERS[line.stream]} | {line.text}"
+
+
+async def _in_thread[**P, T](function: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+    """Run blocking ``function`` in a worker thread and return its result.
+
+    Cancelling the caller does not abandon the thread: the cancellation is raised only
+    after the thread has finished, so whatever the caller holds (the writer's lock) stays
+    held until then.
+    """
+    future = asyncio.ensure_future(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        while not future.done():
+            try:
+                await asyncio.wait({future})
+            except asyncio.CancelledError:
+                continue
+        if not future.cancelled():
+            future.exception()  # retrieved: the caller is cancelled and cannot see it
+        raise
 
 
 def _open_no_follow(path: Path, flags: int) -> int:
@@ -176,13 +204,14 @@ class RunLogWriter:
             return
         self._closed = True
         if self._flusher is not None:
+            # A flush in progress finishes its thread work before the flusher ends.
             self._flusher.cancel()
             # asyncio.wait never raises the flusher's cancellation into this task.
             await asyncio.wait({self._flusher})
         async with self._lock:
             await self._flush_locked()
             try:
-                await asyncio.to_thread(_finish, self.path, self._keep_bytes)
+                await _in_thread(_finish, self.path, self._keep_bytes)
             except OSError:
                 self._report_failure()
 
@@ -199,13 +228,14 @@ class RunLogWriter:
         self._buffer = []
         self._buffered_bytes = 0
         try:
-            size = await asyncio.to_thread(_append, self.path, data)
+            size = await _in_thread(_append, self.path, data)
             if size > self._compact_bytes:
-                await asyncio.to_thread(compact_log, self.path, self._keep_bytes)
+                await _in_thread(compact_log, self.path, self._keep_bytes)
         except OSError:
             self._report_failure()
-        # Lines that could not be written are lost; readers must not wait for them.
-        self._written_seq = seq
+        finally:
+            # Lines that could not be written are lost; readers must not wait for them.
+            self._written_seq = seq
 
     def _report_failure(self) -> None:
         if not self._failed:

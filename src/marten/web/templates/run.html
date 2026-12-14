@@ -38,6 +38,12 @@
   <pre class="run-log" tabindex="0"
        data-stream-url="{{ url_path('run_log_stream', run_id=run.id) }}"></pre>
   <script src="{{ url_path('static', path='js/run-log.js') }}" defer></script>
+  <noscript>
+    <p>
+      {{ _("This run is still in progress. Reload the page to see its latest output.") }}
+      <a href="{{ url_path('run_detail', run_id=run.id) }}">{{ _("Reload") }}</a>
+    </p>
+  </noscript>
   {% elif log_text %}
   <pre class="run-log" tabindex="0">{{ log_text }}</pre>
   {% elif run.status.value == "skipped" %}

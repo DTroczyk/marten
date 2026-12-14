@@ -191,6 +191,8 @@ async def test_active_run_page_follows_the_log_live(panel: Panel) -> None:
     assert "Running" in html
     assert f'data-stream-url="{PREFIX}/runs/{run_id}/log/stream"' in html
     assert f'<script src="{PREFIX}/static/js/run-log.js" defer></script>' in html
+    assert f'<a href="{PREFIX}/runs/{run_id}">Reload</a>' in html
+    assert "<noscript>" in html
     script = await panel.client.get(f"{PREFIX}/static/js/run-log.js")
     assert script.status_code == 200
     assert "EventSource" in script.text

@@ -9,7 +9,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from marten.db.models import UNFINISHED_STATUSES, Run
-from marten.logs.paths import RUNS_FOLDER, run_folder
+from marten.logs.paths import RUNS_FOLDER, run_folder, script_runs_folder
 
 logger = logging.getLogger(__name__)
 
@@ -21,15 +21,17 @@ async def apply_retention(
 
     Newest means most recently ended, so a run that has just ended is kept even when runs
     were skipped while it ran. Skipped runs count like any other finished run; ``running``
-    and ``queued`` runs are never deleted. Rows are deleted first, then the run folders.
+    and ``queued`` runs are never deleted. Rows are deleted first, then every run folder of
+    the script without a row, which also retries folders an earlier attempt could not delete.
     Errors are logged, never raised: retention must not fail a run.
     """
     try:
         run_ids = await _delete_old_runs(sessionmaker, script_id, keep_runs)
+        orphaned = await _orphaned_run_ids(sessionmaker, data_dir, script_id)
     except Exception:
         logger.exception("Deleting old runs of %s failed", script_id)
         return
-    for run_id in run_ids:
+    for run_id in orphaned:
         await asyncio.to_thread(remove_run_folder, data_dir, script_id, run_id)
     if run_ids:
         logger.info("Deleted %d old run(s) of %s", len(run_ids), script_id)
@@ -53,6 +55,34 @@ async def _delete_old_runs(
             await session.execute(delete(Run).where(Run.id.in_(run_ids), *finished))
             await session.commit()
     return run_ids
+
+
+async def _orphaned_run_ids(
+    sessionmaker: async_sessionmaker[AsyncSession], data_dir: Path, script_id: str
+) -> list[int]:
+    """Ids of the script's run folders that have no row in the database."""
+    folder_ids = await asyncio.to_thread(_run_folder_ids, data_dir, script_id)
+    if not folder_ids:
+        return []
+    async with sessionmaker() as session:
+        result = await session.scalars(
+            select(Run.id).where(Run.script_id == script_id, Run.id.in_(folder_ids))
+        )
+        known = set(result)
+    return sorted(set(folder_ids) - known)
+
+
+def _run_folder_ids(data_dir: Path, script_id: str) -> list[int]:
+    """Run ids named by the subfolders of ``<DATA_DIR>/runs/<script>``; others are ignored."""
+    try:
+        names = [entry.name for entry in script_runs_folder(data_dir, script_id).iterdir()]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    return [
+        int(name)
+        for name in names
+        if name.isascii() and name.isdecimal() and str(int(name)) == name
+    ]
 
 
 def remove_run_folder(data_dir: Path, script_id: str, run_id: int) -> bool:

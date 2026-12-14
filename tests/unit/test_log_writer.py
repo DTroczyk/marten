@@ -2,6 +2,8 @@
 
 import asyncio
 import logging
+import threading
+import time
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -180,3 +182,78 @@ def test_invalid_utf8_is_replaced(tmp_path: Path) -> None:
     path = tmp_path / "log.txt"
     path.write_bytes(b"ok \xff\n")
     assert read_log(path) == "ok �\n"
+
+
+async def test_close_waits_for_a_write_in_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    append = writer_module._append
+    started = threading.Event()
+
+    def slow_append(path: Path, data: bytes) -> int:
+        started.set()
+        time.sleep(0.2)
+        return append(path, data)
+
+    monkeypatch.setattr(writer_module, "_append", slow_append)
+    path = tmp_path / "log.txt"
+    writer = RunLogWriter(path, flush_interval=0.01)
+    await writer.write(line(1, "first"))
+    assert await asyncio.to_thread(started.wait, 5)
+    # The flusher is cancelled while its thread is still appending "first".
+    await writer.write(line(2, "second"))
+    await writer.close()
+    assert read_log(path).splitlines() == [
+        format_line(line(1, "first")),
+        format_line(line(2, "second")),
+    ]
+    assert writer.written_seq == 2
+
+
+async def test_a_cancelled_compaction_never_overlaps_the_next_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compact = writer_module.compact_log
+    started = threading.Event()
+    guard = threading.Lock()
+    running: list[int] = [0]
+    most_at_once: list[int] = [0]
+
+    def slow_compact(path: Path, keep_bytes: int) -> int:
+        with guard:
+            running[0] += 1
+            most_at_once[0] = max(most_at_once[0], running[0])
+        started.set()
+        time.sleep(0.2)
+        try:
+            return compact(path, keep_bytes)
+        finally:
+            with guard:
+                running[0] -= 1
+
+    monkeypatch.setattr(writer_module, "compact_log", slow_compact)
+    path = tmp_path / "log.txt"
+    writer = RunLogWriter(
+        path, flush_interval=60, max_buffer_bytes=1, keep_bytes=100, compact_bytes=200
+    )
+
+    async def produce() -> None:
+        for seq in range(1, 50):
+            await writer.write(line(seq, f"line {seq:03d}"))
+
+    task = asyncio.create_task(produce())
+    assert await asyncio.to_thread(started.wait, 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await writer.write(line(100, "final"))
+    await writer.close()
+
+    assert most_at_once[0] == 1
+    lines = read_log(path).splitlines()
+    assert lines[0] == TRUNCATION_MARKER
+    assert lines[-1] == format_line(line(100, "final"))
+    texts = [text.partition(" | ")[2] for text in lines[1:-1]]
+    assert texts == sorted(texts)
+    assert all(text.startswith("line ") for text in texts)
+    assert not (tmp_path / ".log.txt.tmp").exists()

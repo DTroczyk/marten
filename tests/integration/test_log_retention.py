@@ -172,3 +172,48 @@ async def test_database_errors_are_logged_and_never_raised(
     finally:
         await engine.dispose()
     assert "Deleting old runs of nightly failed" in caplog.text
+
+
+async def test_folders_without_a_row_are_swept(tmp_path: Path, sessionmaker: Sessionmaker) -> None:
+    ids = await add_runs(sessionmaker, tmp_path, "sweep", [RunStatus.SUCCEEDED] * 2)
+    other = await add_runs(sessionmaker, tmp_path, "other", [RunStatus.SUCCEEDED])
+    script_folder = run_folder(tmp_path, "sweep", ids[0]).parent
+    for name in ("999", other[0], "notes", "007"):
+        (script_folder / str(name) / "output").mkdir(parents=True)
+
+    await apply_retention(sessionmaker, tmp_path, "sweep", 5)
+
+    assert await remaining(sessionmaker, "sweep") == ids
+    names = sorted(entry.name for entry in script_folder.iterdir())
+    assert names == sorted([*(str(run_id) for run_id in ids), "notes", "007"])
+    assert run_folder(tmp_path, "other", other[0]).is_dir()
+
+
+async def test_a_folder_that_could_not_be_deleted_is_retried(
+    tmp_path: Path, sessionmaker: Sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = await add_runs(sessionmaker, tmp_path, "retry", [RunStatus.SUCCEEDED] * 2)
+    rmtree = shutil.rmtree
+
+    def fail(path: Path) -> None:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(shutil, "rmtree", fail)
+    await apply_retention(sessionmaker, tmp_path, "retry", 1)
+    assert run_folder(tmp_path, "retry", ids[0]).is_dir()
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    await apply_retention(sessionmaker, tmp_path, "retry", 1)
+    assert not run_folder(tmp_path, "retry", ids[0]).exists()
+    assert run_folder(tmp_path, "retry", ids[1]).is_dir()
+
+
+async def test_scripts_without_a_runs_folder_are_fine(
+    tmp_path: Path, sessionmaker: Sessionmaker, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "runs" / "plain").write_text("")
+    with caplog.at_level(logging.WARNING):
+        await apply_retention(sessionmaker, tmp_path, "missing", 1)
+        await apply_retention(sessionmaker, tmp_path, "plain", 1)
+    assert caplog.text == ""
