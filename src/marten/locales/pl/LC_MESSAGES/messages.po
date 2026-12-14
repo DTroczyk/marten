@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-11 13:55+0000\n"
+"POT-Creation-Date: 2026-12-14 10:38+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -49,4 +49,111 @@ msgstr "Formularz wygasł. Spróbuj ponownie."
 #: src/marten/web/templates/login.html
 msgid "Password"
 msgstr "Hasło"
+
+#: src/marten/web/templates/not_found.html
+msgid "Not found"
+msgstr "Nie znaleziono"
+
+#: src/marten/web/templates/not_found.html
+msgid "This page does not exist or has been deleted."
+msgstr "Ta strona nie istnieje lub została usunięta."
+
+#: src/marten/web/templates/not_found.html
+msgid "Back to the start page"
+msgstr "Wróć na stronę główną"
+
+#: src/marten/web/templates/run.html
+#, python-format
+msgid "Run %(id)s"
+msgstr "Uruchomienie %(id)s"
+
+#: src/marten/web/templates/run.html
+msgid "Queued"
+msgstr "W kolejce"
+
+#: src/marten/web/templates/run.html
+msgid "Running"
+msgstr "W toku"
+
+#: src/marten/web/templates/run.html
+msgid "Succeeded"
+msgstr "Zakończone sukcesem"
+
+#: src/marten/web/templates/run.html
+msgid "Failed"
+msgstr "Nieudane"
+
+#: src/marten/web/templates/run.html
+msgid "Timed out"
+msgstr "Przekroczono limit czasu"
+
+#: src/marten/web/templates/run.html
+msgid "Skipped"
+msgstr "Pominięte"
+
+#: src/marten/web/templates/run.html
+msgid "Interrupted"
+msgstr "Przerwane"
+
+#: src/marten/web/templates/run.html
+msgid "Manual"
+msgstr "Ręcznie"
+
+#: src/marten/web/templates/run.html
+msgid "Schedule"
+msgstr "Harmonogram"
+
+#: src/marten/web/templates/run.html
+msgid "One-time"
+msgstr "Jednorazowo"
+
+#: src/marten/web/templates/run.html
+msgid "Webhook"
+msgstr "Webhook"
+
+#: src/marten/web/templates/run.html
+msgid "Status"
+msgstr "Status"
+
+#: src/marten/web/templates/run.html
+msgid "Trigger"
+msgstr "Wyzwalacz"
+
+#: src/marten/web/templates/run.html
+msgid "Started"
+msgstr "Rozpoczęto"
+
+#: src/marten/web/templates/run.html
+msgid "Duration"
+msgstr "Czas trwania"
+
+#: src/marten/web/templates/run.html
+msgid "Exit code"
+msgstr "Kod wyjścia"
+
+#: src/marten/web/templates/run.html
+msgid "Log"
+msgstr "Log"
+
+#: src/marten/web/templates/run.html
+msgid "This run is still in progress. Reload the page to see its latest output."
+msgstr ""
+"To uruchomienie jeszcze trwa. Odśwież stronę, aby zobaczyć najnowsze "
+"wyjście."
+
+#: src/marten/web/templates/run.html
+msgid "Reload"
+msgstr "Odśwież"
+
+#: src/marten/web/templates/run.html
+msgid "The log file cannot be read."
+msgstr "Nie można odczytać pliku logu."
+
+#: src/marten/web/templates/run.html
+msgid "This run was skipped because the script was already running."
+msgstr "To uruchomienie pominięto, bo skrypt już działał."
+
+#: src/marten/web/templates/run.html
+msgid "No output."
+msgstr "Brak wyjścia."
 

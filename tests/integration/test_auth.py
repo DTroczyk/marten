@@ -549,7 +549,8 @@ async def test_every_route_except_public_ones_requires_authentication(
             if is_public_route(route):
                 public_paths.add(route.path.removeprefix("/marten"))
                 continue
-            path = re.sub(r"\{[^}]+\}", "x", route.path)
+            # "1" fits every path parameter, including int-converted ones such as run ids.
+            path = re.sub(r"\{[^}]+\}", "1", route.path)
             for method in route.methods or ():
                 response = await client.request(method, path)
                 if method in ("GET", "HEAD"):

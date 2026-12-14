@@ -1,7 +1,8 @@
-"""Live output of a running run, fanned out to in-memory subscribers (later: SSE, M1-09).
+"""Live output of a running run, fanned out to in-memory subscribers (the live log view).
 
 Subscribers only see lines published after they subscribed; earlier lines come from the
-run's log file. Each subscriber has a bounded queue: a subscriber that falls behind is
+run's log file. Each subscriber has a queue bounded by lines and by text size: a
+subscriber that falls behind is
 disconnected with :attr:`StreamEnd.OVERFLOW` instead of slowing the run or using
 unbounded memory, and can catch up from the log file and subscribe again.
 """
@@ -16,6 +17,9 @@ type Stream = Literal["stdout", "stderr"]
 
 SUBSCRIBER_QUEUE_SIZE = 10_000
 """Lines buffered per subscriber before it is disconnected."""
+
+SUBSCRIBER_QUEUE_CHARS = 4 * 1024 * 1024
+"""Characters of text buffered per subscriber before it is disconnected (about 4 MB)."""
 
 DISPLAY_LINE_BYTES = 64 * 1024
 """Longer lines are shown and sent as events in pieces of at most this many bytes."""
@@ -41,14 +45,38 @@ class StreamEnd(Enum):
 
 
 type OutputItem = OutputLine | StreamEnd
-type Subscription = asyncio.Queue[OutputItem]
+
+
+class Subscription(asyncio.Queue[OutputItem]):
+    """A subscriber's queue; :attr:`queued_chars` counts the text of the lines it holds."""
+
+    def __init__(self, maxsize: int) -> None:
+        super().__init__(maxsize)
+        self.queued_chars = 0
+
+    def _put(self, item: OutputItem) -> None:
+        super()._put(item)
+        if isinstance(item, OutputLine):
+            self.queued_chars += len(item.text)
+
+    def _get(self) -> OutputItem:
+        item = super()._get()
+        if isinstance(item, OutputLine):
+            self.queued_chars -= len(item.text)
+        return item
 
 
 class OutputBroker:
     """Fans out the lines of one run to any number of subscribers."""
 
-    def __init__(self, *, queue_size: int = SUBSCRIBER_QUEUE_SIZE) -> None:
+    def __init__(
+        self,
+        *,
+        queue_size: int = SUBSCRIBER_QUEUE_SIZE,
+        queue_chars: int = SUBSCRIBER_QUEUE_CHARS,
+    ) -> None:
         self._queue_size = queue_size
+        self._queue_chars = queue_chars
         self._subscribers: set[Subscription] = set()
         self._seq = 0
         self._closed = False
@@ -58,13 +86,18 @@ class OutputBroker:
         """Whether the run has ended."""
         return self._closed
 
+    @property
+    def subscriber_count(self) -> int:
+        """How many subscribers currently receive lines."""
+        return len(self._subscribers)
+
     def subscribe(self) -> Subscription:
         """A queue that receives every following line, then a :class:`StreamEnd`.
 
         After the run has ended the queue holds only :attr:`StreamEnd.CLOSED`.
         """
         # One extra slot so the end marker always fits.
-        queue: Subscription = asyncio.Queue(maxsize=self._queue_size + 1)
+        queue = Subscription(maxsize=self._queue_size + 1)
         if self._closed:
             queue.put_nowait(StreamEnd.CLOSED)
         else:
@@ -82,7 +115,8 @@ class OutputBroker:
         if self._closed:
             return line
         for queue in list(self._subscribers):
-            if queue.qsize() >= self._queue_size:
+            full = queue.qsize() >= self._queue_size
+            if full or queue.queued_chars + len(text) > self._queue_chars:
                 self._end(queue, StreamEnd.OVERFLOW)
             else:
                 queue.put_nowait(line)

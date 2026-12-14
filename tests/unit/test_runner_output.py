@@ -120,3 +120,27 @@ async def test_invalid_utf8_is_replaced() -> None:
 async def test_continuation_bytes_only_are_cut_at_the_limit() -> None:
     lines = await read_all(b"\x80" * 6, 3)
     assert lines == ["�" * 3, "�" * 3]
+
+
+def test_subscriber_holding_too_much_text_is_disconnected_with_overflow() -> None:
+    broker = OutputBroker(queue_size=100, queue_chars=10)
+    queue = broker.subscribe()
+    broker.publish("stdout", "12345", NOW)
+    broker.publish("stdout", "67890", NOW)
+    assert queue.queued_chars == 10
+    broker.publish("stdout", "x", NOW)
+    assert broker.subscriber_count == 0
+    items = drain(queue)
+    assert items[-1] is StreamEnd.OVERFLOW
+    assert [item.text for item in items if isinstance(item, OutputLine)] == ["12345", "67890"]
+    assert queue.queued_chars == 0
+
+
+def test_reading_lines_frees_room_for_more_text() -> None:
+    broker = OutputBroker(queue_size=100, queue_chars=10)
+    queue = broker.subscribe()
+    for _ in range(5):
+        broker.publish("stdout", "12345", NOW)
+        broker.publish("stdout", "67890", NOW)
+        assert len(drain(queue)) == 2
+    assert broker.subscriber_count == 1

@@ -20,6 +20,7 @@ from marten.runner.hosts import hosts_from_settings
 from marten.runner.secrets import SECRETS_FILE, SecretsEnvProvider
 from marten.runner.service import RunService
 from marten.web import health, home, language, login
+from marten.web import runs as run_pages
 from marten.web.errors import UnhandledErrorMiddleware
 from marten.web.i18n import I18n
 from marten.web.rendering import STATIC_DIR, create_templates
@@ -112,5 +113,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(login.router, prefix=prefix)
     app.include_router(language.router, prefix=prefix)
     app.include_router(home.router, prefix=prefix)
+    app.include_router(run_pages.router, prefix=prefix)
     app.mount(f"{prefix}/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

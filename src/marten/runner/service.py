@@ -2,7 +2,9 @@
 
 :class:`RunService` lives on ``app.state.runs``. It checks a run request, records the run,
 emits run events and executes the script in a background task, streaming masked output
-lines to the run's :class:`~marten.runner.output.OutputBroker` and as ``RunOutput`` events.
+lines to the run's log file, to its :class:`~marten.runner.output.OutputBroker` and as
+``RunOutput`` events. After a run ends, and after a run is skipped, the script's runs
+beyond ``keep_runs`` are deleted. Skipped runs never start and get no log file.
 
 Runs of one script never overlap. A request for a script with an unfinished run is recorded
 as ``skipped`` (``concurrency: skip``) or waits as ``queued`` until every earlier run of the
@@ -22,7 +24,7 @@ from sqlalchemy import CursorResult, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from marten.config import Settings
-from marten.db.models import Run, RunStatus, RunTrigger
+from marten.db.models import UNFINISHED_STATUSES, Run, RunStatus, RunTrigger
 from marten.db.types import utcnow
 from marten.events.dispatcher import EventDispatcher
 from marten.events.model import (
@@ -34,6 +36,10 @@ from marten.events.model import (
     run_started,
     run_timed_out,
 )
+from marten.logs.live import LiveLog
+from marten.logs.paths import log_path, run_folder
+from marten.logs.retention import apply_retention
+from marten.logs.writer import RunLogWriter
 from marten.manifest import ManifestRegistry, ScriptEntry, ScriptManifest
 from marten.manifest.model import LOCAL_TARGET
 from marten.masking import MIN_SECRET_LENGTH, Masker
@@ -50,18 +56,7 @@ from marten.runner.ssh import SshExecutor
 CANNOT_START_EXIT_CODE = 127
 """Exit code recorded when the process cannot be started (the shell's "not found")."""
 
-RUNS_FOLDER = "runs"
-"""Folder in ``DATA_DIR`` with one folder per script and run (spec §2)."""
-
-UNFINISHED_STATUSES = (RunStatus.RUNNING, RunStatus.QUEUED)
-"""Statuses of runs that have not ended; none can still be in progress when the app starts."""
-
 logger = logging.getLogger(__name__)
-
-
-def run_folder(data_dir: Path, script_id: str, run_id: int) -> Path:
-    """The folder of one run: ``<DATA_DIR>/runs/<script>/<run>``."""
-    return data_dir / RUNS_FOLDER / script_id / str(run_id)
 
 
 @dataclass(frozen=True)
@@ -86,6 +81,7 @@ class _ActiveRun:
     target: str
     masker: Masker
     broker: OutputBroker
+    log: RunLogWriter
     ended: asyncio.Future[None]
     """Done once the run has ended; the script's next queued run waits for it."""
     task: asyncio.Task[None] | None = None
@@ -155,6 +151,7 @@ class RunService:
         await asyncio.gather(*tasks, return_exceptions=True)
         # A task cancelled before its first step never reaches its own cleanup.
         for run in active:
+            await run.log.close()
             run.broker.close()
             self._runs.pop(run.run_id, None)
             self._release(run.script_id, run.ended)
@@ -163,6 +160,15 @@ class RunService:
         """The live output of an active run, or ``None`` once it has ended."""
         active = self._runs.get(run_id)
         return active.broker if active is not None else None
+
+    def live_log(self, run_id: int) -> LiveLog | None:
+        """The output broker and log writer of an active run, or ``None`` once it has ended.
+
+        While this returns ``None`` for a recorded run, its final status is in the database
+        and its log file is complete.
+        """
+        active = self._runs.get(run_id)
+        return LiveLog(active.broker, active.log) if active is not None else None
 
     async def wait(self, run_id: int) -> None:
         """Wait until the run has ended; returns at once for runs that are not active."""
@@ -208,6 +214,7 @@ class RunService:
             target=run.target,
             masker=prepared.masker,
             broker=OutputBroker(),
+            log=RunLogWriter(log_path(self._settings.data_dir, script_id, run.id)),
             ended=ended,
         )
         self._runs[run.id] = active
@@ -258,6 +265,7 @@ class RunService:
         self._events.emit(
             run_skipped(script=script_id, run_id=run.id, trigger=trigger, target=run.target)
         )
+        await self._apply_retention(script_id, prepared.manifest)
         return run.id
 
     def _refuse_if_closing(self) -> None:
@@ -265,6 +273,11 @@ class RunService:
         if self._closing:
             msg = "the app is shutting down"
             raise RunStartError(msg)
+
+    async def _apply_retention(self, script_id: str, manifest: ScriptManifest) -> None:
+        """Delete the script's finished runs beyond its ``keep_runs``; never raises."""
+        keep_runs = manifest.effective_keep_runs(self._settings.keep_runs_default)
+        await apply_retention(self._sessionmaker, self._settings.data_dir, script_id, keep_runs)
 
     def _release(self, script_id: str, ended: asyncio.Future[None]) -> None:
         """Mark a run as ended, letting the script's next queued run start."""
@@ -323,6 +336,7 @@ class RunService:
 
         A run that waited reads its secrets again when it starts; a secret missing by then
         fails the run like a process that cannot start.
+        Once the run has ended, its log is closed and old runs of the script are deleted.
         """
         loop = asyncio.get_running_loop()
         started = loop.time()
@@ -353,9 +367,12 @@ class RunService:
                 duration_ms=duration_ms,
             )
         finally:
+            # The log is complete before readers learn that the run has ended.
+            await active.log.close()
             active.broker.close()
             self._runs.pop(active.run_id, None)
             self._release(active.script_id, active.ended)
+        await self._apply_retention(active.script_id, prepared.manifest)
 
     async def _dequeue(self, active: _ActiveRun) -> bool:
         """Record a queued run ``running`` and emit ``RunStarted``.
@@ -397,13 +414,15 @@ class RunService:
         )
 
     async def _on_line(self, active: _ActiveRun, stream: Stream, text: str) -> None:
-        """Mask a whole line, then hand its display pieces to subscribers and as events.
+        """Mask a whole line, then hand its display pieces to the log file, to subscribers
+        and as events.
 
         Masking comes before :func:`split_line`, so a secret crossing a piece boundary is
         still masked.
         """
         for piece in split_line(active.masker.mask(text)):
             line = active.broker.publish(stream, piece, utcnow())
+            await active.log.write(line)
             self._events.emit(
                 run_output(
                     script=active.script_id,

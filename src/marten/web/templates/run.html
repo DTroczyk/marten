@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}{{ _("Run %(id)s", id=run.id) }} · Marten{% endblock %}
+{% block content %}
+{% set status_labels = {
+  "queued": _("Queued"),
+  "running": _("Running"),
+  "succeeded": _("Succeeded"),
+  "failed": _("Failed"),
+  "timed_out": _("Timed out"),
+  "skipped": _("Skipped"),
+  "interrupted": _("Interrupted"),
+} %}
+{% set trigger_labels = {
+  "manual": _("Manual"),
+  "cron": _("Schedule"),
+  "once": _("One-time"),
+  "webhook": _("Webhook"),
+} %}
+<article>
+  <hgroup>
+    <h1>{{ _("Run %(id)s", id=run.id) }}</h1>
+    <p>{{ run.script_id }}</p>
+  </hgroup>
+  <dl class="run-facts">
+    <dt>{{ _("Status") }}</dt>
+    <dd class="status-{{ run.status.value }}">{{ status_labels[run.status.value] }}</dd>
+    <dt>{{ _("Trigger") }}</dt>
+    <dd>{{ trigger_labels[run.trigger.value] }}</dd>
+    <dt>{{ _("Started") }}</dt>
+    <dd>{% if run.started_at %}{{ run.started_at | datetime }}{% else %}—{% endif %}</dd>
+    <dt>{{ _("Duration") }}</dt>
+    <dd>{% if run.duration_ms is not none %}{{ run.duration_ms | duration }}{% else %}—{% endif %}</dd>
+    <dt>{{ _("Exit code") }}</dt>
+    <dd>{% if run.exit_code is not none %}{{ run.exit_code }}{% else %}—{% endif %}</dd>
+  </dl>
+  <h2>{{ _("Log") }}</h2>
+  {% if live %}
+  <pre class="run-log" tabindex="0"
+       data-stream-url="{{ url_path('run_log_stream', run_id=run.id) }}"></pre>
+  <script src="{{ url_path('static', path='js/run-log.js') }}" defer></script>
+  <noscript>
+    <p>
+      {{ _("This run is still in progress. Reload the page to see its latest output.") }}
+      <a href="{{ url_path('run_detail', run_id=run.id) }}">{{ _("Reload") }}</a>
+    </p>
+  </noscript>
+  {% elif log_text is none %}
+  <p class="error">{{ _("The log file cannot be read.") }}</p>
+  {% elif log_text %}
+  <pre class="run-log" tabindex="0">{{ log_text }}</pre>
+  {% elif run.status.value == "skipped" %}
+  <p>{{ _("This run was skipped because the script was already running.") }}</p>
+  {% else %}
+  <p>{{ _("No output.") }}</p>
+  {% endif %}
+</article>
+{% endblock %}
