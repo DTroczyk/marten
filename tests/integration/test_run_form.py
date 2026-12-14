@@ -106,10 +106,13 @@ async def test_form_shows_a_field_per_parameter(panel: Panel) -> None:
     html = await detail(panel, "params")
     assert f'<form method="post" action="{PREFIX}/scripts/params/run" class="run-form">' in html
     assert '<label for="param-title">Title &lt;i&gt;</label>' in html
-    assert '<input type="text" id="param-title" name="param.title" value="untitled">' in html
+    assert (
+        '<input type="text" id="param-title" name="param.title" maxlength="32768" value="untitled">'
+        in html
+    )
     assert (
         '<textarea id="param-links" name="param.links" required aria-describedby='
-        '"param-links-help" rows="4">\n</textarea>' in html
+        '"param-links-help" maxlength="32768" rows="4">\n</textarea>' in html
     )
     assert '<small id="param-links-help" class="help">Full URLs &amp; nothing else</small>' in html
     assert (
@@ -203,13 +206,14 @@ async def test_invalid_values_show_errors_next_to_fields(panel: Panel) -> None:
     assert "The run was not started. Check the fields below." in html
     assert (
         '<textarea id="param-links" name="param.links" required aria-invalid="true" '
-        'aria-describedby="param-links-error param-links-help" rows="4">\n  </textarea>' in html
+        'aria-describedby="param-links-error param-links-help" maxlength="32768" rows="4">\n  '
+        "</textarea>" in html
     )
     assert '<small id="param-links-error" class="error">This field is required.</small>' in html
     assert 'aria-describedby="param-count-error" value="1e999">' in html
     assert "This number is too large." in html
     assert '<small id="param-mode-error" class="error">Choose one of the options.</small>' in html
-    assert 'name="param.title" value="&lt;kept&gt;">' in html
+    assert 'name="param.title" maxlength="32768" value="&lt;kept&gt;">' in html
     assert 'name="param.dry_run" value="true" checked>' in html
     assert 'id="param-title-error"' not in html
     assert await run_count(panel) == 0
@@ -237,7 +241,46 @@ async def test_errors_are_translated(panel: Panel) -> None:
 async def test_start_error_is_shown_on_the_form(panel: Panel) -> None:
     response = await submit(panel, "secret")
     assert response.status_code == 409
-    assert "The run could not be started: secret(s) not found: API_TOKEN" in response.text
+    assert "These secrets are missing from secrets.env: API_TOKEN." in response.text
+    panel.client.cookies.set(LANGUAGE_COOKIE, "pl")
+    polish = await submit(panel, "secret")
+    assert "Brakuje tych sekretów w pliku secrets.env: API_TOKEN." in polish.text
+    assert await run_count(panel) == 0
+
+
+async def test_shutdown_refusal_is_explained(panel: Panel) -> None:
+    await panel.runs.aclose()
+    response = await submit(panel, "plain")
+    assert response.status_code == 409
+    assert "Marten is shutting down. Try again in a moment." in response.text
+
+
+async def test_too_long_values_are_rejected(panel: Panel) -> None:
+    response = await submit(panel, "params", links="a", title="x" * (32 * 1024 + 1))
+    assert response.status_code == 422
+    assert "This value is too long: at most 32 KiB." in response.text
+    panel.client.cookies.set(LANGUAGE_COOKIE, "pl")
+    polish = await submit(panel, "params", links="a", title="ż" * (16 * 1024 + 1))
+    assert polish.status_code == 422
+    assert "Ta wartość jest za długa: najwyżej 32 KiB." in polish.text
+
+
+async def test_values_too_long_together_are_rejected(panel: Panel) -> None:
+    text = "x" * 32 * 1024
+    response = await submit(panel, "params", links=text, title=text, csrf_token="x")  # noqa: S106
+    assert response.status_code == 422
+    assert "The values are too long together: at most 64 KiB." in response.text
+    assert await run_count(panel) == 0
+
+
+async def test_unknown_field_is_explained(panel: Panel) -> None:
+    response = await submit(panel, "params", links="a", ghost="boo")
+    assert response.status_code == 422
+    assert (
+        "The script has no parameters named ghost any more. Reload the page and try again."
+        in response.text
+    )
+    assert "The run was not started. Check the fields below." not in response.text
     assert await run_count(panel) == 0
 
 

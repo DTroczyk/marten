@@ -203,12 +203,33 @@ def text_param(**overrides: Any) -> dict[str, Any]:
         ([text_param(type="checkbox", default="true")], "params.0.default", "valid boolean"),
         ([text_param(type="text", options=["a"])], "params.0.options", "unknown field"),
         ([text_param(required="yes")], "params.0.required", "valid boolean"),
+        ([text_param(default="a\0b")], "params.0.default", "NUL"),
+        ([text_param(type="textarea", default="\0")], "params.0.default", "NUL"),
+        ([text_param(type="select", options=["a", "b\0"])], "params.0.options.1", "NUL"),
+        ([text_param(type="number", default=float("nan"))], "params.0.default", "finite"),
+        ([text_param(type="number", default=float("-inf"))], "params.0.default", "finite"),
     ],
 )
 def test_param_rules(
     params: list[dict[str, Any]], location: str, fragment: str, script_dir: Path
 ) -> None:
     assert_error(errors_of(minimal(params=params), script_dir), location, fragment)
+
+
+@pytest.mark.parametrize("default", [None, False])
+def test_scheduled_script_cannot_require_an_unchecked_checkbox(
+    default: bool | None, script_dir: Path
+) -> None:
+    box = text_param(type="checkbox", required=True, default=default)
+    data = minimal(params=[box], schedule={"cron": "0 3 * * *"})
+    assert_error(errors_of(data, script_dir), "", "must have default: true when schedule.cron")
+
+
+def test_required_checkbox_is_fine_when_checked_or_unscheduled(script_dir: Path) -> None:
+    box = text_param(type="checkbox", required=True)
+    load(minimal(params=[box]), script_dir)
+    checked = text_param(type="checkbox", required=True, default=True)
+    load(minimal(params=[checked], schedule={"cron": "0 3 * * *"}), script_dir)
 
 
 def test_unknown_target_lists_configured_hosts(script_dir: Path) -> None:

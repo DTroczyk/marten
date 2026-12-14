@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 12:06+0000\n"
+"POT-Creation-Date: 2026-12-14 12:26+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -90,16 +90,61 @@ msgid "Choose one of the options."
 msgstr ""
 
 #: src/marten/web/templates/_labels.html
+#, python-format
+msgid "This value is too long: at most %(size)s KiB."
+msgstr ""
+
+#: src/marten/web/templates/_labels.html
 msgid "This value is not valid."
+msgstr ""
+
+#: src/marten/web/templates/_run_form.html
+msgid "The run was not started. Check the fields below."
+msgstr ""
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid "These secrets are missing from secrets.env: %(names)s."
+msgstr ""
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid ""
+"These secrets are shorter than %(length)s characters, so they cannot be "
+"masked in the log: %(names)s."
+msgstr ""
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid ""
+"These secret names are reserved for variables set by Marten; rename them:"
+" %(names)s."
+msgstr ""
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid "Running scripts on %(target)s is not supported yet."
+msgstr ""
+
+#: src/marten/web/templates/_run_form.html
+msgid "Marten is shutting down. Try again in a moment."
+msgstr ""
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid ""
+"The script has no parameters named %(names)s any more. Reload the page "
+"and try again."
+msgstr ""
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid "The values are too long together: at most %(size)s KiB."
 msgstr ""
 
 #: src/marten/web/templates/_run_form.html
 #, python-format
 msgid "The run could not be started: %(reason)s"
-msgstr ""
-
-#: src/marten/web/templates/_run_form.html
-msgid "The run was not started. Check the fields below."
 msgstr ""
 
 #: src/marten/web/templates/_run_form.html

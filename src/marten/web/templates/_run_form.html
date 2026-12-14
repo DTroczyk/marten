@@ -3,11 +3,30 @@
 {% from "_labels.html" import param_error with context %}
 <form method="post" action="{{ url_path('script_run', script_id=entry.id) }}" class="run-form">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  {% if start_error %}
-  <p class="error" role="alert">{{ _("The run could not be started: %(reason)s", reason=start_error) }}</p>
-  {% elif fields | selectattr("error") | list %}
+  {% if fields | selectattr("error") | list %}
   <p class="error" role="alert">{{ _("The run was not started. Check the fields below.") }}</p>
   {% endif %}
+  {% for problem in problems %}
+  <p class="error" role="alert">
+    {%- if problem.kind == "missing_secrets" %}
+    {{ _("These secrets are missing from secrets.env: %(names)s.", names=problem.subject) }}
+    {%- elif problem.kind == "unmaskable_secrets" %}
+    {{ _("These secrets are shorter than %(length)s characters, so they cannot be masked in the log: %(names)s.", length=problem.number, names=problem.subject) }}
+    {%- elif problem.kind == "reserved_secrets" %}
+    {{ _("These secret names are reserved for variables set by Marten; rename them: %(names)s.", names=problem.subject) }}
+    {%- elif problem.kind == "unsupported_target" %}
+    {{ _("Running scripts on %(target)s is not supported yet.", target=problem.subject) }}
+    {%- elif problem.kind == "shutting_down" %}
+    {{ _("Marten is shutting down. Try again in a moment.") }}
+    {%- elif problem.kind == "unknown_params" %}
+    {{ _("The script has no parameters named %(names)s any more. Reload the page and try again.", names=problem.subject) }}
+    {%- elif problem.kind == "params_too_long" %}
+    {{ _("The values are too long together: at most %(size)s KiB.", size=problem.number) }}
+    {%- else %}
+    {{ _("The run could not be started: %(reason)s", reason=problem.detail) }}
+    {%- endif %}
+  </p>
+  {% endfor %}
   {% for field in fields %}
   {% set param = field.param %}
   {% set id = "param-" ~ param.name %}
@@ -21,7 +40,7 @@
   {% else %}
   <label for="{{ id }}">{{ param.label }}</label>
   {% if param.type == "textarea" %}
-  <textarea{{ attributes }} rows="4">
+  <textarea{{ attributes }} maxlength="{{ max_value_kib * 1024 }}" rows="4">
 {{ field.value }}</textarea>
   {% elif param.type == "select" %}
   <select{{ attributes }}>
@@ -35,11 +54,11 @@
   {% elif param.type == "number" %}
   <input type="number" step="any" inputmode="decimal"{{ attributes }} value="{{ field.value }}">
   {% else %}
-  <input type="text"{{ attributes }} value="{{ field.value }}">
+  <input type="text"{{ attributes }} maxlength="{{ max_value_kib * 1024 }}" value="{{ field.value }}">
   {% endif %}
   {% endif %}
   {% if field.error %}
-  <small id="{{ id }}-error" class="error">{{ param_error(field.error) }}</small>
+  <small id="{{ id }}-error" class="error">{{ param_error(field.error, max_value_kib) }}</small>
   {% endif %}
   {% if param.help %}
   <small id="{{ id }}-help" class="help">{{ param.help }}</small>

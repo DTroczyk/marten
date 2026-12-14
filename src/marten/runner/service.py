@@ -44,7 +44,12 @@ from marten.manifest import ManifestRegistry, ScriptEntry, ScriptManifest
 from marten.manifest.model import LOCAL_TARGET
 from marten.masking import MIN_SECRET_LENGTH, Masker
 from marten.runner.environment import RunContext, build_environment, check_secret_names
-from marten.runner.errors import RunStartError
+from marten.runner.errors import (
+    RunStartError,
+    ShuttingDownError,
+    UnmaskableSecretsError,
+    UnsupportedTargetError,
+)
 from marten.runner.executor import ExecutionRequest, ExecutionResult, Executor
 from marten.runner.hosts import hosts_from_settings
 from marten.runner.local import LocalExecutor
@@ -243,8 +248,7 @@ class RunService:
         if self._closing:
             # aclose() ran while this request awaited; it cannot see this run any more.
             await self._update_active([run.id], status=RunStatus.INTERRUPTED, finished_at=utcnow())
-            msg = "the app is shutting down"
-            raise RunStartError(msg)
+            raise ShuttingDownError
         return run
 
     async def _skip(self, script_id: str, trigger: RunTrigger, prepared: _PreparedRun) -> int:
@@ -271,8 +275,7 @@ class RunService:
     def _refuse_if_closing(self) -> None:
         """Raise :class:`RunStartError` once the shutdown has begun."""
         if self._closing:
-            msg = "the app is shutting down"
-            raise RunStartError(msg)
+            raise ShuttingDownError
 
     async def _apply_retention(self, script_id: str, manifest: ScriptManifest) -> None:
         """Delete the script's finished runs beyond its ``keep_runs``; never raises."""
@@ -290,8 +293,7 @@ class RunService:
         """The executor for ``run.target``; raises :class:`RunStartError` if there is none."""
         executor = self._executors.get(target)
         if executor is None:
-            msg = f"running scripts on {target!r} is not supported yet"
-            raise RunStartError(msg)
+            raise UnsupportedTargetError(target)
         return executor
 
     async def _prepare(self, script_id: str, params: Mapping[str, ParamValue]) -> _PreparedRun:
@@ -315,11 +317,7 @@ class RunService:
         secrets = await self._secrets.get(manifest.secrets)
         unmaskable = [n for n in manifest.secrets if 0 < len(secrets[n]) < MIN_SECRET_LENGTH]
         if unmaskable:
-            msg = (
-                f"secret(s) shorter than {MIN_SECRET_LENGTH} characters cannot be masked"
-                f" in output: {', '.join(unmaskable)}"
-            )
-            raise RunStartError(msg)
+            raise UnmaskableSecretsError(unmaskable, MIN_SECRET_LENGTH)
         return secrets, Masker(secrets.values())
 
     async def _refetch_secrets(self, active: _ActiveRun, prepared: _PreparedRun) -> _PreparedRun:

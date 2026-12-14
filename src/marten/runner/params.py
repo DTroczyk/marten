@@ -12,6 +12,8 @@ import re
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from types import MappingProxyType
+from typing import Final
 
 from marten.manifest.model import (
     CheckboxParam,
@@ -30,8 +32,16 @@ FORM_TRUE = "true"
 """What a checked checkbox sends; an unchecked one sends nothing (or ``false``)."""
 FORM_FALSE = "false"
 
+MAX_VALUE_BYTES = 32 * 1024
+"""Longest text, text area or select value, in UTF-8 bytes."""
+MAX_TOTAL_BYTES = 64 * 1024
+"""Longest sum of a run's ``PARAM_*`` values, in UTF-8 bytes, so they fit an environment."""
+MAX_NUMBER_TEXT = 64
+"""Longest text a form may send for a number; longer text is rejected before parsing."""
+
 _INTEGER = re.compile(r"[+-]?[0-9]+")
-_DECIMAL = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+# Unambiguous, so matching takes linear time: digits with an optional fraction, or a fraction.
+_DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
 class ParamErrorCode(StrEnum):
@@ -45,35 +55,51 @@ class ParamErrorCode(StrEnum):
     NOT_TEXT = "not_text"
     NUL_CHARACTER = "nul_character"
     NOT_AN_OPTION = "not_an_option"
+    TOO_LONG = "too_long"
+    TOTAL_TOO_LONG = "total_too_long"
+    """The values are too long together; reported without a parameter name."""
 
 
-_DESCRIPTIONS = {
-    ParamErrorCode.REQUIRED: "is required",
-    ParamErrorCode.NOT_BOOLEAN: "must be true or false",
-    ParamErrorCode.NOT_NUMBER: "must be a number",
-    ParamErrorCode.NOT_FINITE: "must be a finite number",
-    ParamErrorCode.NOT_TEXT: "must be text",
-    ParamErrorCode.NUL_CHARACTER: "must not contain NUL characters",
-    ParamErrorCode.NOT_AN_OPTION: "must be one of the options",
-}
+_DESCRIPTIONS: Final = MappingProxyType(
+    {
+        ParamErrorCode.UNKNOWN: "is unknown",
+        ParamErrorCode.REQUIRED: "is required",
+        ParamErrorCode.NOT_BOOLEAN: "must be true or false",
+        ParamErrorCode.NOT_NUMBER: "must be a number",
+        ParamErrorCode.NOT_FINITE: "must be a finite number",
+        ParamErrorCode.NOT_TEXT: "must be text",
+        ParamErrorCode.NUL_CHARACTER: "must not contain NUL characters",
+        ParamErrorCode.NOT_AN_OPTION: "must be one of the options",
+        ParamErrorCode.TOO_LONG: f"must not be longer than {MAX_VALUE_BYTES // 1024} KiB",
+        ParamErrorCode.TOTAL_TOO_LONG: (
+            f"must not be longer than {MAX_TOTAL_BYTES // 1024} KiB together"
+        ),
+    }
+)
 
 
 @dataclass(frozen=True)
 class ParamError:
-    """One problem with a run request: the parameter's ``name`` and what is wrong."""
+    """One problem with a run request: the parameter's ``name`` and what is wrong.
 
-    name: str
+    ``name`` is ``None`` for a problem of the values together (``TOTAL_TOO_LONG``).
+    """
+
+    name: str | None
     code: ParamErrorCode
 
     def __str__(self) -> str:
-        if self.code is ParamErrorCode.UNKNOWN:
-            return f"unknown parameter {self.name!r}"
-        return f"parameter {self.name!r} {_DESCRIPTIONS[self.code]}"
+        subject = "the parameter values" if self.name is None else f"parameter {self.name!r}"
+        return f"{subject} {_DESCRIPTIONS[self.code]}"
 
 
 def _summary(errors: Collection[ParamError]) -> str:
     """One English message for :class:`RunStartError`; unknown names are listed together."""
-    unknown = sorted(error.name for error in errors if error.code is ParamErrorCode.UNKNOWN)
+    unknown = sorted(
+        error.name
+        for error in errors
+        if error.code is ParamErrorCode.UNKNOWN and error.name is not None
+    )
     parts = [f"unknown parameter(s): {', '.join(unknown)}"] if unknown else []
     parts += [str(error) for error in errors if error.code is not ParamErrorCode.UNKNOWN]
     return "; ".join(parts)
@@ -85,6 +111,11 @@ class InvalidParamsError(RunStartError):
     def __init__(self, errors: Iterable[ParamError]) -> None:
         self.errors = tuple(errors)
         super().__init__(_summary(self.errors))
+
+
+def _utf8_length(text: str) -> int:
+    # surrogatepass: a lone surrogate (possible in JSON input) is measured, not an error.
+    return len(text.encode("utf-8", "surrogatepass"))
 
 
 def _is_blank(value: ParamValue | None) -> bool:
@@ -109,6 +140,8 @@ def _check_value(param: Param, value: ParamValue | None) -> ParamErrorCode | Non
         return None if math.isfinite(value) else ParamErrorCode.NOT_FINITE
     if not isinstance(value, str):
         return ParamErrorCode.NOT_TEXT
+    if _utf8_length(value) > MAX_VALUE_BYTES:
+        return ParamErrorCode.TOO_LONG
     if "\0" in value:
         return ParamErrorCode.NUL_CHARACTER
     if isinstance(param, SelectParam) and value not in param.options:
@@ -136,6 +169,9 @@ def _resolve(
             resolved[name] = ""
         else:
             resolved[name] = value
+    total = sum(_utf8_length(format_param(value)) for value in resolved.values())
+    if total > MAX_TOTAL_BYTES:
+        errors.append(ParamError(None, ParamErrorCode.TOTAL_TOO_LONG))
     return resolved, errors
 
 
@@ -144,11 +180,12 @@ def resolve_params(
 ) -> dict[str, ParamValue]:
     """Return the values a run gets for every parameter of ``manifest``.
 
-    Missing parameters take their default; checkboxes without one are ``False``. Optional
-    parameters without a value, or with blank text, become ``""`` (the variable is always
-    set). Raises :class:`InvalidParamsError` listing unknown names, wrong types, values
-    outside a select's options, infinite numbers, missing required parameters and
-    unchecked required checkboxes.
+    Parameters that are not given take their default; checkboxes without one are
+    ``False``. Optional parameters without a value, or with blank text, become ``""`` (the
+    variable is always set). Raises :class:`InvalidParamsError` listing unknown names,
+    wrong types, values outside a select's options, infinite numbers, text longer than
+    :data:`MAX_VALUE_BYTES`, values longer than :data:`MAX_TOTAL_BYTES` together, missing
+    required parameters and unchecked required checkboxes.
     """
     resolved, errors = _resolve(manifest, given)
     if errors:
@@ -167,13 +204,11 @@ def _parse_number(text: str) -> int | float | str:
     text = text.strip()
     if not text:
         return ""
-    try:
+    if len(text) <= MAX_NUMBER_TEXT:
         if _INTEGER.fullmatch(text):
             return int(text)
         if _DECIMAL.fullmatch(text):
             return float(text)
-    except ValueError:  # an integer with more digits than Python converts
-        pass
     raise _FormValueError(ParamErrorCode.NOT_NUMBER)
 
 
@@ -194,10 +229,11 @@ def parse_form_params(manifest: ScriptManifest, form: Mapping[str, str]) -> dict
 
     ``form`` maps parameter names to the submitted text. A checkbox is checked when it
     sends ``true`` and unchecked when it sends ``false`` or nothing, as in an HTML form.
-    Numbers are integers or decimals written with ``.``; an empty number field has no
-    value. Text area line breaks become ``\\n``. Other parameters missing from ``form`` take
-    their default. Raises :class:`InvalidParamsError` listing every problem, including
-    names that are not parameters.
+    Numbers are integers (``int``) or decimals written with ``.`` (``float``) of at most
+    :data:`MAX_NUMBER_TEXT` characters; an empty number field gives ``""``. Text area line
+    breaks become ``\\n``. Parameters missing from ``form`` take their default. Raises
+    :class:`InvalidParamsError` listing every problem, including names that are not
+    parameters.
     """
     given: dict[str, ParamValue] = {}
     errors: list[ParamError] = []
@@ -213,7 +249,8 @@ def parse_form_params(manifest: ScriptManifest, form: Mapping[str, str]) -> dict
             errors.append(ParamError(param.name, exc.code))
     known = {param.name for param in manifest.params}
     given.update((name, text) for name, text in form.items() if name not in known)
-    resolved, check_errors = _resolve(manifest, given, skip={error.name for error in errors})
+    skip = {error.name for error in errors if error.name is not None}
+    resolved, check_errors = _resolve(manifest, given, skip=skip)
     errors += check_errors
     if errors:
         raise InvalidParamsError(errors)

@@ -19,11 +19,17 @@ from marten.db.queries import latest_runs, next_one_time_runs, recent_runs
 from marten.db.types import utcnow
 from marten.manifest import ManifestRegistry, ScriptEntry
 from marten.runner.errors import RunStartError
-from marten.runner.params import InvalidParamsError, parse_form_params
+from marten.runner.params import MAX_VALUE_BYTES, InvalidParamsError, parse_form_params
 from marten.runner.service import RunService
 from marten.scheduler.cron import next_fire_time
 from marten.web.rendering import render
-from marten.web.run_form import FormField, form_fields, submitted_params
+from marten.web.run_form import (
+    FormField,
+    FormProblem,
+    form_fields,
+    form_problems,
+    submitted_params,
+)
 from marten.web.urls import url_path
 
 RECENT_RUNS_PER_SCRIPT = 20
@@ -126,11 +132,11 @@ async def _detail_page(
     entry: ScriptEntry,
     *,
     fields: list[FormField] | None = None,
-    start_error: str | None = None,
+    problems: list[FormProblem] | None = None,
     status_code: int = 200,
 ) -> Response:
     """Render the script detail page; the run form shows ``fields``, by default the
-    manifest defaults, and ``start_error`` above them."""
+    manifest defaults, and ``problems`` above them."""
     settings = _settings(request)
     now = utcnow()
     one_time = (await next_one_time_runs(session, now, script_id=entry.id)).get(entry.id)
@@ -143,7 +149,8 @@ async def _detail_page(
         "timezone": settings.tz,
         "section": "scripts",
         "fields": fields,
-        "start_error": start_error,
+        "problems": problems or [],
+        "max_value_kib": MAX_VALUE_BYTES // 1024,
         **await _runs_context(request, session, entry.id),
     }
     return render(request, "script.html", context, status_code=status_code)
@@ -165,7 +172,8 @@ async def start_manual_run(request: Request, script_id: str, session: DbSession)
 
     A run that the concurrency policy skips is shown too: its page explains why. Invalid
     values show the form again with the submitted values and an error next to each field
-    (422); a run that cannot start shows the reason above the form (409).
+    (422), and problems without a field above the form; a run that cannot start shows the
+    reason above the form (409).
     """
     entry = _registry(request).get(script_id)
     if entry is None:
@@ -180,21 +188,15 @@ async def start_manual_run(request: Request, script_id: str, session: DbSession)
         run_id = await runs.start_run(script_id, RunTrigger.MANUAL, params)
     except InvalidParamsError as exc:
         fields = form_fields(manifest, submitted, exc.errors)
-        names = {field.param.name for field in fields}
-        # Errors without a field mean the manifest changed while the run was being started.
-        unshown = any(error.name not in names for error in exc.errors)
+        problems = form_problems(exc, fields)
         return await _detail_page(
-            request,
-            session,
-            entry,
-            fields=fields,
-            start_error=str(exc) if unshown else None,
-            status_code=422,
+            request, session, entry, fields=fields, problems=problems, status_code=422
         )
     except RunStartError as exc:
         fields = form_fields(manifest, submitted)
+        problems = form_problems(exc, fields)
         return await _detail_page(
-            request, session, entry, fields=fields, start_error=str(exc), status_code=409
+            request, session, entry, fields=fields, problems=problems, status_code=409
         )
     return RedirectResponse(url_path(request, "run_detail", run_id=run_id), status_code=303)
 

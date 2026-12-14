@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 12:06+0000\n"
+"POT-Creation-Date: 2026-12-14 12:26+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -91,17 +91,68 @@ msgid "Choose one of the options."
 msgstr "Wybierz jedną z opcji."
 
 #: src/marten/web/templates/_labels.html
+#, python-format
+msgid "This value is too long: at most %(size)s KiB."
+msgstr "Ta wartość jest za długa: najwyżej %(size)s KiB."
+
+#: src/marten/web/templates/_labels.html
 msgid "This value is not valid."
 msgstr "Ta wartość jest nieprawidłowa."
+
+#: src/marten/web/templates/_run_form.html
+msgid "The run was not started. Check the fields below."
+msgstr "Skrypt nie został uruchomiony. Sprawdź pola poniżej."
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid "These secrets are missing from secrets.env: %(names)s."
+msgstr "Brakuje tych sekretów w pliku secrets.env: %(names)s."
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid ""
+"These secrets are shorter than %(length)s characters, so they cannot be "
+"masked in the log: %(names)s."
+msgstr ""
+"Te sekrety są krótsze niż %(length)s znaki, więc nie można ich ukryć w "
+"logu: %(names)s."
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid ""
+"These secret names are reserved for variables set by Marten; rename them:"
+" %(names)s."
+msgstr ""
+"Te nazwy sekretów są zarezerwowane dla zmiennych ustawianych przez "
+"Martena; zmień je: %(names)s."
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid "Running scripts on %(target)s is not supported yet."
+msgstr "Uruchamianie skryptów na %(target)s nie jest jeszcze obsługiwane."
+
+#: src/marten/web/templates/_run_form.html
+msgid "Marten is shutting down. Try again in a moment."
+msgstr "Marten się wyłącza. Spróbuj ponownie za chwilę."
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid ""
+"The script has no parameters named %(names)s any more. Reload the page "
+"and try again."
+msgstr ""
+"Skrypt nie ma już parametrów o nazwach %(names)s. Odśwież stronę i "
+"spróbuj ponownie."
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid "The values are too long together: at most %(size)s KiB."
+msgstr "Wartości są razem za długie: najwyżej %(size)s KiB."
 
 #: src/marten/web/templates/_run_form.html
 #, python-format
 msgid "The run could not be started: %(reason)s"
 msgstr "Nie udało się uruchomić skryptu: %(reason)s"
-
-#: src/marten/web/templates/_run_form.html
-msgid "The run was not started. Check the fields below."
-msgstr "Skrypt nie został uruchomiony. Sprawdź pola poniżej."
 
 #: src/marten/web/templates/_run_form.html
 msgid "(none)"

@@ -1,6 +1,7 @@
 """Tests for run parameter checks, form parsing, defaults and ``PARAM_*`` formatting."""
 
 import math
+import time
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,9 @@ import pytest
 from marten.manifest.model import ScriptManifest, load_manifest
 from marten.runner.errors import RunStartError
 from marten.runner.params import (
+    _DECIMAL,
+    MAX_TOTAL_BYTES,
+    MAX_VALUE_BYTES,
     InvalidParamsError,
     ParamError,
     ParamErrorCode,
@@ -194,7 +198,7 @@ def test_form_numbers(manifest: ScriptManifest, text: str, number: float) -> Non
         ("count", "nan", ParamErrorCode.NOT_NUMBER),
         ("count", "inf", ParamErrorCode.NOT_NUMBER),
         ("count", "0x10", ParamErrorCode.NOT_NUMBER),
-        ("count", "9" * 5000, ParamErrorCode.NOT_NUMBER),
+        ("count", "9" * 65, ParamErrorCode.NOT_NUMBER),
         ("count", "1e999", ParamErrorCode.NOT_FINITE),
         ("dry_run", "on", ParamErrorCode.NOT_BOOLEAN),
         ("mode", "medium", ParamErrorCode.NOT_AN_OPTION),
@@ -226,6 +230,42 @@ def test_form_values_pass_resolve_params(manifest: ScriptManifest) -> None:
     """The runner checks the values again; what the form accepts must pass."""
     resolved = parse_form_params(manifest, {"count": "", "links": "a"})
     assert resolve_params(manifest, resolved) == resolved
+
+
+def test_text_values_are_limited_in_utf8_bytes(manifest: ScriptManifest) -> None:
+    longest = "ż" * (MAX_VALUE_BYTES // 2)
+    assert resolve_params(manifest, {"links": longest})["links"] == longest
+    with pytest.raises(InvalidParamsError) as exc_info:
+        resolve_params(manifest, {"links": longest + "x"})
+    assert exc_info.value.errors == (ParamError("links", ParamErrorCode.TOO_LONG),)
+    assert str(exc_info.value) == "parameter 'links' must not be longer than 32 KiB"
+
+
+def test_values_are_limited_together(manifest: ScriptManifest) -> None:
+    half = "x" * (MAX_TOTAL_BYTES // 2)
+    with pytest.raises(InvalidParamsError) as exc_info:
+        resolve_params(manifest, {"links": half, "title": half})
+    assert exc_info.value.errors == (ParamError(None, ParamErrorCode.TOTAL_TOO_LONG),)
+    assert str(exc_info.value) == "the parameter values must not be longer than 64 KiB together"
+
+
+def test_unknown_error_text() -> None:
+    assert str(ParamError("x", ParamErrorCode.UNKNOWN)) == "parameter 'x' is unknown"
+
+
+@pytest.mark.parametrize("text", ["1" * 100_000 + "x", "1" * 100_000, "1." + "1" * 100_000 + "e"])
+def test_long_number_text_is_rejected_quickly(manifest: ScriptManifest, text: str) -> None:
+    started = time.perf_counter()
+    with pytest.raises(InvalidParamsError) as exc_info:
+        parse_form_params(manifest, {"count": text, "links": "a"})
+    assert time.perf_counter() - started < 0.5
+    assert exc_info.value.errors == (ParamError("count", ParamErrorCode.NOT_NUMBER),)
+
+
+def test_decimal_pattern_is_linear() -> None:
+    started = time.perf_counter()
+    assert _DECIMAL.fullmatch("1" * 100_000 + "x") is None
+    assert time.perf_counter() - started < 0.5
 
 
 @pytest.mark.parametrize(

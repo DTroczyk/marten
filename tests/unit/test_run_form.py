@@ -4,10 +4,19 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+import pytest
 from starlette.datastructures import FormData, UploadFile
 
-from marten.runner.params import ParamError, ParamErrorCode
-from marten.web.run_form import FormField, form_fields, submitted_params
+from marten.runner.errors import (
+    ReservedSecretNamesError,
+    RunStartError,
+    ShuttingDownError,
+    UnmaskableSecretsError,
+    UnsupportedTargetError,
+)
+from marten.runner.params import InvalidParamsError, ParamError, ParamErrorCode
+from marten.runner.secrets import MissingSecretsError
+from marten.web.run_form import FormField, FormProblem, form_fields, form_problems, submitted_params
 from tests.unit.test_runner_params import make_manifest
 
 PARAMS: list[dict[str, Any]] = [
@@ -53,3 +62,35 @@ def test_fields_show_submitted_values_and_errors(tmp_path: Path) -> None:
         FormField(manifest.params[2], "", checked=False),
         FormField(manifest.params[3], "slow", checked=False),
     ]
+
+
+@pytest.mark.parametrize(
+    ("error", "problem"),
+    [
+        (MissingSecretsError(["B", "A"]), FormProblem("missing_secrets", "A, B")),
+        (UnmaskableSecretsError(["K"], 4), FormProblem("unmaskable_secrets", "K", 4)),
+        (ReservedSecretNamesError(["TZ"]), FormProblem("reserved_secrets", "TZ")),
+        (UnsupportedTargetError("nas"), FormProblem("unsupported_target", "nas")),
+        (ShuttingDownError(), FormProblem("shutting_down")),
+        (RunStartError("boom"), FormProblem("other", detail="boom")),
+    ],
+)
+def test_start_errors_become_problems(error: RunStartError, problem: FormProblem) -> None:
+    assert form_problems(error, []) == [problem]
+
+
+def test_param_errors_without_a_field_become_problems(tmp_path: Path) -> None:
+    fields = form_fields(make_manifest(tmp_path, PARAMS))
+    error = InvalidParamsError(
+        [
+            ParamError("count", ParamErrorCode.NOT_NUMBER),
+            ParamError("zeta", ParamErrorCode.UNKNOWN),
+            ParamError("alpha", ParamErrorCode.UNKNOWN),
+            ParamError(None, ParamErrorCode.TOTAL_TOO_LONG),
+        ]
+    )
+    assert form_problems(error, fields) == [
+        FormProblem("unknown_params", "alpha, zeta"),
+        FormProblem("params_too_long", number=64),
+    ]
+    assert form_problems(InvalidParamsError([error.errors[0]]), fields) == []
