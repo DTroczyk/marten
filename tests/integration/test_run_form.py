@@ -248,6 +248,19 @@ async def test_start_error_is_shown_on_the_form(panel: Panel) -> None:
     assert await run_count(panel) == 0
 
 
+async def test_unmaskable_secret_is_explained_with_plural_forms(panel: Panel) -> None:
+    config_dir = panel.app.state.settings.config_dir
+    (config_dir / "secrets.env").write_text("API_TOKEN=abc\n")
+    response = await submit(panel, "secret")
+    assert response.status_code == 409
+    assert "shorter than 4 characters, so they cannot be masked in the log: API_TOKEN." in (
+        response.text
+    )
+    panel.client.cookies.set(LANGUAGE_COOKIE, "pl")
+    polish = await submit(panel, "secret")
+    assert "krótsze niż 4 znaki, więc nie można ich ukryć w logu: API_TOKEN." in polish.text
+
+
 async def test_shutdown_refusal_is_explained(panel: Panel) -> None:
     await panel.runs.aclose()
     response = await submit(panel, "plain")

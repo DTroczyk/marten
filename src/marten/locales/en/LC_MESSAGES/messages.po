@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 12:26+0000\n"
+"POT-Creation-Date: 2026-12-14 15:18+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -110,9 +110,13 @@ msgstr ""
 #: src/marten/web/templates/_run_form.html
 #, python-format
 msgid ""
-"These secrets are shorter than %(length)s characters, so they cannot be "
+"These secrets are shorter than %(num)s character, so they cannot be "
 "masked in the log: %(names)s."
-msgstr ""
+msgid_plural ""
+"These secrets are shorter than %(num)s characters, so they cannot be "
+"masked in the log: %(names)s."
+msgstr[0] ""
+msgstr[1] ""
 
 #: src/marten/web/templates/_run_form.html
 #, python-format

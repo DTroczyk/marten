@@ -11,7 +11,7 @@
     {%- if problem.kind == "missing_secrets" %}
     {{ _("These secrets are missing from secrets.env: %(names)s.", names=problem.subject) }}
     {%- elif problem.kind == "unmaskable_secrets" %}
-    {{ _("These secrets are shorter than %(length)s characters, so they cannot be masked in the log: %(names)s.", length=problem.number, names=problem.subject) }}
+    {{ ngettext("These secrets are shorter than %(num)s character, so they cannot be masked in the log: %(names)s.", "These secrets are shorter than %(num)s characters, so they cannot be masked in the log: %(names)s.", problem.number, names=problem.subject) }}
     {%- elif problem.kind == "reserved_secrets" %}
     {{ _("These secret names are reserved for variables set by Marten; rename them: %(names)s.", names=problem.subject) }}
     {%- elif problem.kind == "unsupported_target" %}
