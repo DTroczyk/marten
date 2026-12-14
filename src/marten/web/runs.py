@@ -75,7 +75,9 @@ async def run_detail(request: Request, run_id: int) -> Response:
         settings: Settings = request.app.state.settings
         path = log_path(settings.data_dir, run.script_id, run.id)
         log_text = await asyncio.to_thread(load_log, path)
-    return render(request, "run.html", {"run": run, "live": live, "log_text": log_text})
+    return render(
+        request, "run.html", {"run": run, "live": live, "log_text": log_text, "section": "runs"}
+    )
 
 
 @router.get("/runs/{run_id:int}/log/stream", name="run_log_stream")

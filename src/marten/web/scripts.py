@@ -124,7 +124,7 @@ async def script_detail(request: Request, script_id: str, session: DbSession) ->
         return render(request, "not_found.html", status_code=404)
     settings = _settings(request)
     now = utcnow()
-    one_time = (await next_one_time_runs(session, now)).get(script_id)
+    one_time = (await next_one_time_runs(session, now, script_id=script_id)).get(script_id)
     context = {
         "entry": entry,
         "name": entry.manifest.name if entry.manifest else entry.id,
@@ -138,7 +138,13 @@ async def script_detail(request: Request, script_id: str, session: DbSession) ->
 
 @router.get("/partials/scripts/{script_id}/runs", name="script_runs_fragment")
 async def script_runs_fragment(request: Request, script_id: str, session: DbSession) -> Response:
-    """The recent runs of a script without the page around it, polled by the detail page."""
+    """The recent runs of a script without the page around it, polled by the detail page.
+
+    When the script has gone, htmx is sent to the script list (``HX-Redirect``) instead of
+    polling a 404 forever; other clients get a plain 404.
+    """
     if _registry(request).get(script_id) is None:
+        if request.headers.get("hx-request") == "true":
+            return Response(status_code=404, headers={"HX-Redirect": url_path(request, "home")})
         return render(request, "not_found.html", status_code=404)
     return render(request, "_runs.html", await _runs_context(request, session, script_id))

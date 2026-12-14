@@ -105,6 +105,7 @@ async def test_finished_run_page_shows_the_run_and_its_log(panel: Panel) -> None
     html = response.text
     assert f"<title>Run {run_id} · Marten</title>" in html
     assert f'<p><a href="{PREFIX}/scripts/hello">hello</a></p>' in html
+    assert f'href="{PREFIX}/runs" aria-current="page">Runs</a>' in html
     assert "Succeeded" in html
     assert "Manual" in html
     assert "<dd>0</dd>" in html

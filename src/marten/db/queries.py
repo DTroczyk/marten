@@ -29,11 +29,19 @@ async def recent_runs(
     return (await session.scalars(query)).all()
 
 
-async def next_one_time_runs(session: AsyncSession, after: datetime) -> dict[str, datetime]:
-    """The earliest pending one-time run after ``after`` of every script that has one."""
-    result = await session.execute(
+async def next_one_time_runs(
+    session: AsyncSession, after: datetime, *, script_id: str | None = None
+) -> dict[str, datetime]:
+    """The earliest pending one-time run after ``after`` of every script that has one.
+
+    Only the run of ``script_id`` is looked up when it is given.
+    """
+    query = (
         select(ScheduledRun.script_id, func.min(ScheduledRun.run_at))
         .where(ScheduledRun.status == ScheduledRunStatus.PENDING, ScheduledRun.run_at > after)
         .group_by(ScheduledRun.script_id)
     )
-    return {script_id: run_at for script_id, run_at in result}
+    if script_id is not None:
+        query = query.where(ScheduledRun.script_id == script_id)
+    result = await session.execute(query)
+    return {script: run_at for script, run_at in result}

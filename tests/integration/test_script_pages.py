@@ -97,6 +97,10 @@ async def test_pages_require_authentication(scripts_env: pytest.MonkeyPatch) -> 
 async def test_layout_links_live_under_the_base_path(panel: Panel) -> None:
     html = (await panel.client.get(f"{PREFIX}/")).text
     assert f'<script src="{PREFIX}/static/vendor/htmx/htmx.min.js" defer></script>' in html
+    assert (
+        '<meta name="htmx-config" content=\''
+        '{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false}\'>'
+    ) in html
     assert f'href="{PREFIX}/" aria-current="page">Scripts</a>' in html
     assert f'href="{PREFIX}/runs">Runs</a>' in html
     assert f'action="{PREFIX}/logout"' in html
@@ -163,6 +167,12 @@ async def test_pending_one_time_run_is_the_next_run_when_earlier(panel: Panel) -
     assert f'<time datetime="{run_at.isoformat()}">' in card(html, "backup")
     # Overdue one-time runs are not the next run.
     assert "Not scheduled" in card(html, "hello")
+    # The detail page looks up the one-time runs of its own script only.
+    backup = (await panel.client.get(f"{PREFIX}/scripts/backup")).text
+    assert f'<time datetime="{run_at.isoformat()}">' in backup
+    hello = (await panel.client.get(f"{PREFIX}/scripts/hello")).text
+    assert "Not scheduled" in hello
+    assert run_at.isoformat() not in hello
 
 
 async def test_script_list_fragment_is_the_list_alone(panel: Panel) -> None:
@@ -208,6 +218,23 @@ async def test_invalid_script_detail_lists_the_errors(panel: Panel) -> None:
 async def test_unknown_script_is_a_404(panel: Panel) -> None:
     assert (await panel.client.get(f"{PREFIX}/scripts/nope")).status_code == 404
     assert (await panel.client.get(f"{PREFIX}/partials/scripts/nope/runs")).status_code == 404
+
+
+async def test_polling_a_removed_script_goes_back_to_the_script_list(
+    panel: Panel, tmp_path: Path
+) -> None:
+    path = f"{PREFIX}/partials/scripts/hello/runs"
+    assert (await panel.client.get(path, headers={"HX-Request": "true"})).status_code == 200
+    (tmp_path / "scripts" / "hello" / "script.yaml").unlink()
+    await panel.app.state.manifests.reload()
+    response = await panel.client.get(path, headers={"HX-Request": "true"})
+    assert response.status_code == 404
+    assert response.headers["hx-redirect"] == f"{PREFIX}/"
+    assert response.text == ""
+    plain = await panel.client.get(path)
+    assert plain.status_code == 404
+    assert "hx-redirect" not in plain.headers
+    assert "Not found" in plain.text
 
 
 async def test_script_runs_fragment_is_the_table_alone(panel: Panel) -> None:
