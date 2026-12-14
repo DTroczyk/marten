@@ -9,6 +9,8 @@ from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
 from marten.auth.sessions import SessionData, SessionManager
+from marten.web.formatting import install_formatting
+from marten.web.i18n import I18n, install_translations
 from marten.web.urls import url_path
 
 WEB_DIR = Path(__file__).parent
@@ -22,14 +24,26 @@ def _url_path(context: jinja2.runtime.Context, name: str, /, **path_params: Any)
 
 
 def create_templates() -> Jinja2Templates:
-    """Build the template renderer; templates get ``url_path()`` for every app URL."""
+    """Build the template renderer.
+
+    Templates get ``url_path()`` for every app URL, gettext for UI text and filters that
+    format dates, times, durations and numbers for the request's language.
+    """
     env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(TEMPLATES_DIR),
         autoescape=True,
         undefined=jinja2.StrictUndefined,
     )
     env.globals["url_path"] = _url_path
+    install_translations(env)
+    install_formatting(env)
     return Jinja2Templates(env=env)
+
+
+def _current_path(request: Request) -> str:
+    """The path and query of the request, where the language switcher returns to."""
+    query = f"?{request.url.query}" if request.url.query else ""
+    return f"{request.url.path}{query}"
 
 
 def render(
@@ -40,10 +54,21 @@ def render(
     status_code: int = 200,
     session: SessionData | None = None,
 ) -> Response:
-    """Render template ``name`` with the CSRF token of ``session`` (default: the request's)."""
+    """Render template ``name`` in the request's language.
+
+    The page gets the CSRF token of ``session`` (default: the request's), the active
+    localization and what the language switcher needs.
+    """
     if session is None:
         sessions: SessionManager = request.app.state.sessions
         session = sessions.load(request)
+    i18n: I18n = request.app.state.i18n
     templates: Jinja2Templates = request.app.state.templates
-    full_context = {"csrf_token": session.csrf_token if session else "", **(context or {})}
+    full_context = {
+        "csrf_token": session.csrf_token if session else "",
+        "localization": i18n.for_request(request),
+        "language_options": i18n.options,
+        "current_path": _current_path(request),
+        **(context or {}),
+    }
     return templates.TemplateResponse(request, name, full_context, status_code=status_code)
