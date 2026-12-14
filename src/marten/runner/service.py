@@ -3,12 +3,17 @@
 :class:`RunService` lives on ``app.state.runs``. It checks a run request, records the run,
 emits run events and executes the script in a background task, streaming masked output
 lines to the run's :class:`~marten.runner.output.OutputBroker` and as ``RunOutput`` events.
+
+Runs of one script never overlap. A request for a script with an unfinished run is recorded
+as ``skipped`` (``concurrency: skip``) or waits as ``queued`` until every earlier run of the
+script has ended (``concurrency: queue``, first come, first served). Runs of different
+scripts run in parallel.
 """
 
 import asyncio
 import logging
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -25,6 +30,7 @@ from marten.events.model import (
     run_failed,
     run_finished,
     run_output,
+    run_skipped,
     run_started,
     run_timed_out,
 )
@@ -45,8 +51,8 @@ CANNOT_START_EXIT_CODE = 127
 RUNS_FOLDER = "runs"
 """Folder in ``DATA_DIR`` with one folder per script and run (spec §2)."""
 
-STALE_STATUSES = (RunStatus.RUNNING, RunStatus.QUEUED)
-"""Statuses of runs that cannot still be in progress when the app starts."""
+UNFINISHED_STATUSES = (RunStatus.RUNNING, RunStatus.QUEUED)
+"""Statuses of runs that have not ended; none can still be in progress when the app starts."""
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +84,8 @@ class _ActiveRun:
     target: str
     masker: Masker
     broker: OutputBroker
+    ended: asyncio.Future[None]
+    """Done once the run has ended; the script's next queued run waits for it."""
     task: asyncio.Task[None] | None = None
 
 
@@ -108,6 +116,8 @@ class RunService:
         self._inherited_environment = dict(inherited_environment)
         self._executors = dict(executors) if executors is not None else default_executors()
         self._runs: dict[int, _ActiveRun] = {}
+        # Per script with an unfinished run: done when the script's latest run has ended.
+        self._last_run_ended: dict[str, asyncio.Future[None]] = {}
         self._closing = False
 
     async def start(self) -> None:
@@ -115,7 +125,7 @@ class RunService:
         async with self._sessionmaker() as session:
             result = await session.execute(
                 update(Run)
-                .where(Run.status.in_(STALE_STATUSES))
+                .where(Run.status.in_(UNFINISHED_STATUSES))
                 .values(status=RunStatus.INTERRUPTED, finished_at=utcnow())
             )
             await session.commit()
@@ -124,7 +134,10 @@ class RunService:
             logger.warning("Marked %d run(s) interrupted by the previous shutdown", count)
 
     async def aclose(self) -> None:
-        """Refuse new runs, mark active runs ``interrupted`` and terminate their processes."""
+        """Refuse new runs, mark active runs ``interrupted`` and terminate their processes.
+
+        Queued runs are marked ``interrupted`` too and never start.
+        """
         self._closing = True
         active = list(self._runs.values())
         if not active:
@@ -141,6 +154,7 @@ class RunService:
         for run in active:
             run.broker.close()
             self._runs.pop(run.run_id, None)
+            self._release(run.script_id, run.ended)
 
     def output(self, run_id: int) -> OutputBroker | None:
         """The live output of an active run, or ``None`` once it has ended."""
@@ -156,24 +170,62 @@ class RunService:
     async def start_run(
         self, script_id: str, trigger: RunTrigger, params: Mapping[str, ParamValue]
     ) -> int:
-        """Check the request, record a ``running`` run, emit ``RunStarted`` and execute it.
+        """Check the request, record a run and execute it now or once its turn comes.
 
-        Returns the run id without waiting for the run to end. Raises
+        When the script has no unfinished run, the run is recorded ``running``,
+        ``RunStarted`` is emitted and the script executed. Otherwise the script's
+        ``concurrency`` decides: ``skip`` records a ``skipped`` run and emits
+        ``RunSkipped``; ``queue`` records a ``queued`` run that starts (and emits
+        ``RunStarted``) after the script's earlier runs have ended.
+
+        Returns the run id without waiting for the run to start or end. Raises
         :class:`RunStartError` before anything is recorded when the script is unknown or
         invalid, its target is not supported, a parameter is wrong or a secret is missing.
         """
-        if self._closing:
-            msg = "the app is shutting down"
-            raise RunStartError(msg)
+        self._refuse_if_closing()
         prepared = await self._prepare(script_id, params)
-        manifest = prepared.manifest
+        # aclose() may have run while the request was checked.
+        self._refuse_if_closing()
+        # Nothing awaits between this check and the reservation below, so two requests
+        # cannot both find the script idle.
+        previous = self._last_run_ended.get(script_id)
+        if previous is not None and prepared.manifest.concurrency == "skip":
+            return await self._skip(script_id, trigger, prepared)
+        ended: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._last_run_ended[script_id] = ended
+        try:
+            run = await self._record(script_id, trigger, prepared, queued=previous is not None)
+        except BaseException:
+            self._release(script_id, ended)
+            raise
+        active = _ActiveRun(
+            run_id=run.id,
+            script_id=script_id,
+            trigger=trigger,
+            target=run.target,
+            masker=prepared.masker,
+            broker=OutputBroker(),
+            ended=ended,
+        )
+        self._runs[run.id] = active
+        if previous is None:
+            self._emit(active, run_started)
+        active.task = asyncio.create_task(
+            self._execute(active, prepared, previous), name=f"run-{run.id}"
+        )
+        return run.id
+
+    async def _record(
+        self, script_id: str, trigger: RunTrigger, prepared: _PreparedRun, *, queued: bool
+    ) -> Run:
+        """Insert a ``running`` or ``queued`` run; raises :class:`RunStartError` on shutdown."""
         run = Run(
             script_id=script_id,
             trigger=trigger,
-            target=manifest.run.target,
-            status=RunStatus.RUNNING,
+            target=prepared.manifest.run.target,
+            status=RunStatus.QUEUED if queued else RunStatus.RUNNING,
             params=dict(prepared.params),
-            started_at=utcnow(),
+            started_at=None if queued else utcnow(),
         )
         async with self._sessionmaker() as session:
             session.add(run)
@@ -183,18 +235,40 @@ class RunService:
             await self._update_active([run.id], status=RunStatus.INTERRUPTED, finished_at=utcnow())
             msg = "the app is shutting down"
             raise RunStartError(msg)
-        active = _ActiveRun(
-            run_id=run.id,
+        return run
+
+    async def _skip(self, script_id: str, trigger: RunTrigger, prepared: _PreparedRun) -> int:
+        """Record a ``skipped`` run, which never starts, and emit ``RunSkipped``."""
+        now = utcnow()
+        run = Run(
             script_id=script_id,
             trigger=trigger,
-            target=run.target,
-            masker=prepared.masker,
-            broker=OutputBroker(),
+            target=prepared.manifest.run.target,
+            status=RunStatus.SKIPPED,
+            params=dict(prepared.params),
+            created_at=now,
+            finished_at=now,
         )
-        self._runs[run.id] = active
-        self._emit(active, run_started)
-        active.task = asyncio.create_task(self._execute(active, prepared), name=f"run-{run.id}")
+        async with self._sessionmaker() as session:
+            session.add(run)
+            await session.commit()
+        self._events.emit(
+            run_skipped(script=script_id, run_id=run.id, trigger=trigger, target=run.target)
+        )
         return run.id
+
+    def _refuse_if_closing(self) -> None:
+        """Raise :class:`RunStartError` once the shutdown has begun."""
+        if self._closing:
+            msg = "the app is shutting down"
+            raise RunStartError(msg)
+
+    def _release(self, script_id: str, ended: asyncio.Future[None]) -> None:
+        """Mark a run as ended, letting the script's next queued run start."""
+        if not ended.done():
+            ended.set_result(None)
+        if self._last_run_ended.get(script_id) is ended:
+            del self._last_run_ended[script_id]
 
     def executor_for(self, target: str) -> Executor:
         """The executor for ``run.target``; raises :class:`RunStartError` if there is none."""
@@ -217,6 +291,11 @@ class RunService:
         executor = self.executor_for(manifest.run.target)
         resolved = resolve_params(manifest, params)
         check_secret_names(manifest.secrets)
+        secrets, masker = await self._fetch_secrets(manifest)
+        return _PreparedRun(entry, manifest, executor, resolved, secrets, masker)
+
+    async def _fetch_secrets(self, manifest: ScriptManifest) -> tuple[dict[str, str], Masker]:
+        """Fetch the script's secrets and a masker for them; raises :class:`RunStartError`."""
         secrets = await self._secrets.get(manifest.secrets)
         unmaskable = [n for n in manifest.secrets if 0 < len(secrets[n]) < MIN_SECRET_LENGTH]
         if unmaskable:
@@ -225,16 +304,36 @@ class RunService:
                 f" in output: {', '.join(unmaskable)}"
             )
             raise RunStartError(msg)
-        masker = Masker(secrets.values())
-        return _PreparedRun(entry, manifest, executor, resolved, secrets, masker)
+        return secrets, Masker(secrets.values())
 
-    async def _execute(self, active: _ActiveRun, prepared: _PreparedRun) -> None:
-        """Run the script and record the result; errors end the run, never the app."""
+    async def _refetch_secrets(self, active: _ActiveRun, prepared: _PreparedRun) -> _PreparedRun:
+        """Fetch the secrets of a run that waited again, so edits made meanwhile apply."""
+        secrets, masker = await self._fetch_secrets(prepared.manifest)
+        active.masker = masker
+        return replace(prepared, secrets=secrets, masker=masker)
+
+    async def _execute(
+        self, active: _ActiveRun, prepared: _PreparedRun, previous: asyncio.Future[None] | None
+    ) -> None:
+        """Wait for ``previous`` (the script's earlier run) to end if given, then run the
+        script and record the result; errors end the run, never the app.
+
+        A run that waited reads its secrets again when it starts; a secret missing by then
+        fails the run like a process that cannot start.
+        """
         loop = asyncio.get_running_loop()
         started = loop.time()
         try:
-            request = await self._request(active, prepared)
+            if previous is not None:
+                # asyncio.wait, unlike awaiting the future, never cancels it.
+                await asyncio.wait({previous})
+                if not await self._dequeue(active):
+                    return
+                started = loop.time()
             try:
+                if previous is not None:
+                    prepared = await self._refetch_secrets(active, prepared)
+                request = await self._request(active, prepared)
                 result = await prepared.executor.run(request, partial(self._on_line, active))
             except RunStartError as exc:
                 await self._on_line(active, "stderr", f"marten: {exc}")
@@ -253,6 +352,19 @@ class RunService:
         finally:
             active.broker.close()
             self._runs.pop(active.run_id, None)
+            self._release(active.script_id, active.ended)
+
+    async def _dequeue(self, active: _ActiveRun) -> bool:
+        """Record a queued run ``running`` and emit ``RunStarted``.
+
+        Returns ``False`` when the run has meanwhile been marked ``interrupted``.
+        """
+        started = await self._update_active(
+            [active.run_id], status=RunStatus.RUNNING, started_at=utcnow()
+        )
+        if started:
+            self._emit(active, run_started)
+        return started
 
     async def _request(self, active: _ActiveRun, prepared: _PreparedRun) -> ExecutionRequest:
         """Create the run's output folder and describe what to execute."""
@@ -337,7 +449,7 @@ class RunService:
         self._events.emit(event)
 
     async def _update_active(self, run_ids: Collection[int], **values: object) -> bool:
-        """Update runs that are still ``running``; return whether any row changed.
+        """Update runs that are still ``running`` or ``queued``; return whether any row changed.
 
         The status condition makes the first final status win, e.g. ``interrupted`` set by
         the shutdown over a result that arrives just after it.
@@ -345,7 +457,7 @@ class RunService:
         async with self._sessionmaker() as session:
             result = await session.execute(
                 update(Run)
-                .where(Run.id.in_(run_ids), Run.status == RunStatus.RUNNING)
+                .where(Run.id.in_(run_ids), Run.status.in_(UNFINISHED_STATUSES))
                 .values(**values)
             )
             await session.commit()
