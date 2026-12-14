@@ -7,7 +7,10 @@ runs are requested from the run service, so the script's concurrency policy appl
 The loop sleeps until the earliest due time, at most :data:`MAX_SLEEP` so that wall
 clock changes are noticed, and wakes early when schedules change. Each wake re-reads the
 clock. Runs missed while the app was down are not caught up, and a run the loop reaches
-more than :data:`MISFIRE_GRACE` late (e.g. after the host was suspended) is not started.
+more than :data:`MISFIRE_GRACE` late (e.g. after the host was suspended) is not started;
+every cron time within the grace still fires once. When the wall clock jumps backwards,
+nothing fires until it reaches the next time computed before the jump again, as with cron
+daemons.
 """
 
 import asyncio
@@ -39,6 +42,9 @@ RETRY_DELAY = timedelta(seconds=1)
 
 STOP_TIMEOUT = 10.0
 """Seconds :meth:`Scheduler.stop` waits for the current pass before cancelling it."""
+
+MAX_MISSED_COUNT = 1000
+"""Missed cron times counted one by one for the log; beyond this the count is a lower bound."""
 
 MISSED_REASON = "Marten was not running at the scheduled time"
 """Reason recorded for one-time runs that fell due while the app was down."""
@@ -114,6 +120,12 @@ class Scheduler:
 
     Call :meth:`start` after the registry has loaded and the run service has started, and
     :meth:`stop` before the run service closes.
+
+    A one-time run stays ``pending`` in the database until its run has started, and is then
+    recorded ``started`` together with its run id in one update. While it is being started
+    it cannot be cancelled. If the app dies in between, the row is still ``pending`` and is
+    marked skipped as missed at the next start; the run itself is marked ``interrupted`` by
+    the run service.
     """
 
     def __init__(
@@ -132,6 +144,8 @@ class Scheduler:
         self._clock: Clock = clock if clock is not None else SystemClock()
         self._cron: dict[str, _CronSchedule] = {}
         self._pending: dict[int, _PendingRun] = {}
+        # One-time runs taken out of ``_pending`` by the current pass and not yet recorded.
+        self._firing: set[int] = set()
         self._wake = asyncio.Event()
         self._stopping = False
         self._task: asyncio.Task[None] | None = None
@@ -143,8 +157,10 @@ class Scheduler:
 
     async def load(self) -> None:
         """Skip one-time runs missed while the app was down, load pending ones and the cron
-        schedules, and follow manifest reloads. :meth:`start` calls it; on its own it lets
-        :meth:`fire_due` be driven without the loop.
+        schedules, and follow manifest reloads until :meth:`stop`.
+
+        :meth:`start` calls it; on its own it lets :meth:`fire_due` be driven without the
+        loop. Calling it again reloads everything.
         """
         now = self._clock.now()
         async with self._sessionmaker() as session:
@@ -165,11 +181,13 @@ class Scheduler:
         if count:
             logger.warning("Skipped %d one-time run(s) missed while the app was down", count)
         self._refresh_cron()
+        self._registry.unsubscribe(self._on_reload)
         self._registry.subscribe(self._on_reload)
 
     async def stop(self) -> None:
         """Let the current pass finish, then stop; no run is started afterwards."""
         self._stopping = True
+        self._registry.unsubscribe(self._on_reload)
         self._wake.set()
         if self._task is None:
             return
@@ -227,13 +245,15 @@ class Scheduler:
         return row
 
     async def cancel_one_time_run(self, scheduled_run_id: int) -> bool:
-        """Cancel a pending one-time run; return ``False`` if it is no longer pending."""
-        cancelled = await self._finish_pending(
-            scheduled_run_id, status=ScheduledRunStatus.CANCELLED
-        )
+        """Cancel a pending one-time run; return ``False`` if it is no longer pending.
+
+        A run that is being started at this moment cannot be cancelled any more.
+        """
+        if scheduled_run_id in self._firing:
+            return False
         self._pending.pop(scheduled_run_id, None)
         self._wake.set()
-        return cancelled
+        return await self._finish_pending(scheduled_run_id, status=ScheduledRunStatus.CANCELLED)
 
     async def pending_one_time_runs(self, script_id: str | None = None) -> Sequence[ScheduledRun]:
         """Pending one-time runs, of one script or all, earliest first."""
@@ -244,59 +264,128 @@ class Scheduler:
             rows = await session.scalars(query.order_by(ScheduledRun.run_at, ScheduledRun.id))
             return rows.all()
 
-    async def fire_due(self) -> None:
-        """Start every cron and one-time run due now; errors are logged per run."""
+    async def fire_due(self) -> bool:
+        """Start every cron and one-time run due now; errors are logged per run.
+
+        Returns ``False`` when starting a run failed unexpectedly, so the loop can wait
+        before trying again.
+        """
         now = self._clock.now()
-        for script_id, schedule in list(self._cron.items()):
-            if schedule.next_at is not None and schedule.next_at <= now:
-                self._cron[script_id] = _CronSchedule(
-                    schedule.expression, self._next_cron(script_id, schedule.expression, now)
-                )
-                await self._fire_cron(script_id, schedule.next_at, now)
+        ok = True
+        for script_id in list(self._cron):
+            ok = await self._fire_cron(script_id, now) and ok
         due = sorted(
             (run for run in self._pending.values() if run.run_at <= now),
             key=lambda run: (run.run_at, run.id),
         )
         for run in due:
-            self._pending.pop(run.id, None)
-            try:
-                await self._fire_once(run, now)
-            except Exception:
-                logger.exception("Starting one-time run %d of %s failed", run.id, run.script_id)
+            ok = await self._fire_once(run, now) and ok
+        return ok
 
-    async def _fire_cron(self, script_id: str, due: datetime, now: datetime) -> None:
-        if now - due > MISFIRE_GRACE:
+    def _advance_cron(self, script_id: str, now: datetime) -> datetime | None:
+        """Move the script's schedule past the cron time due now and return that time.
+
+        Returns ``None`` when nothing is due. Times more than :data:`MISFIRE_GRACE` ago are
+        skipped with one warning; of the others, the earliest is returned and the next one
+        becomes due, so each fires in its own pass.
+        """
+        # Read and written without awaiting, so a reload in between cannot be overwritten.
+        schedule = self._cron.get(script_id)
+        if schedule is None or schedule.next_at is None or schedule.next_at > now:
+            return None
+        expression = schedule.expression
+        due: datetime | None = schedule.next_at
+        missed = 0
+        while due is not None and now - due > MISFIRE_GRACE and missed < MAX_MISSED_COUNT:
+            missed += 1
+            due = self._next_cron(script_id, expression, due)
+        if due is not None and now - due > MISFIRE_GRACE:
+            due = self._next_cron(script_id, expression, now - MISFIRE_GRACE)
+        if missed:
+            more = "+" if missed >= MAX_MISSED_COUNT else ""
             logger.warning(
-                "Cron run of %s due at %s missed: the scheduler was late", script_id, due
+                "%d%s cron run(s) of %s from %s missed: the scheduler was late",
+                missed,
+                more,
+                script_id,
+                schedule.next_at,
             )
-            return
+        if due is None or due > now:
+            self._cron[script_id] = _CronSchedule(expression, due)
+            return None
+        self._cron[script_id] = _CronSchedule(
+            expression, self._next_cron(script_id, expression, due)
+        )
+        return due
+
+    async def _fire_cron(self, script_id: str, now: datetime) -> bool:
+        """Start the script's cron run if one is due; return ``False`` on unexpected errors."""
+        if self._advance_cron(script_id, now) is None:
+            return True
         try:
             await self._runs.start_run(script_id, RunTrigger.CRON, {})
         except RunStartError as exc:
             logger.warning("Cron run of %s not started: %s", script_id, exc)
         except Exception:
             logger.exception("Starting the cron run of %s failed", script_id)
+            return False
+        return True
 
-    async def _fire_once(self, run: _PendingRun, now: datetime) -> None:
+    async def _fire_once(self, run: _PendingRun, now: datetime) -> bool:
+        """Start (or skip, if too late) a due one-time run; ``False`` on unexpected errors."""
+        # Taken out of ``_pending`` without awaiting, so a cancel sees it either there or
+        # in ``_firing``.
+        if self._pending.pop(run.id, None) is None:
+            return True  # cancelled meanwhile
+        self._firing.add(run.id)
+        try:
+            return await self._start_once(run, now)
+        except Exception:
+            # Nothing has started: try again in a later pass (the grace still applies).
+            logger.exception("Starting one-time run %d of %s failed", run.id, run.script_id)
+            self._pending[run.id] = run
+            return False
+        finally:
+            self._firing.discard(run.id)
+
+    async def _start_once(self, run: _PendingRun, now: datetime) -> bool:
+        """Request the run and record the outcome; raises only before a run was requested
+        or when recording a refusal fails.
+        """
         if now - run.run_at > MISFIRE_GRACE:
-            await self._finish_pending(
-                run.id, status=ScheduledRunStatus.SKIPPED, reason=LATE_REASON
-            )
-            logger.warning("One-time run %d of %s skipped: %s", run.id, run.script_id, LATE_REASON)
-            return
-        if not await self._finish_pending(run.id, status=ScheduledRunStatus.STARTED):
-            return  # cancelled meanwhile
+            await self._skip_once(run, LATE_REASON)
+            return True
         try:
             run_id = await self._runs.start_run(run.script_id, RunTrigger.ONCE, run.params)
         except RunStartError as exc:
-            await self._update(run.id, status=ScheduledRunStatus.SKIPPED, reason=str(exc))
-            logger.warning("One-time run %d of %s not started: %s", run.id, run.script_id, exc)
-            return
+            await self._skip_once(run, str(exc))
+            return True
         except Exception:
-            reason = INTERNAL_ERROR_REASON
-            await self._update(run.id, status=ScheduledRunStatus.SKIPPED, reason=reason)
-            raise
-        await self._update(run.id, run_id=run_id)
+            logger.exception("Starting one-time run %d of %s failed", run.id, run.script_id)
+            await self._skip_after_error(run)
+            return False
+        try:
+            await self._finish_pending(run.id, status=ScheduledRunStatus.STARTED, run_id=run_id)
+        except Exception:
+            # The run has started; the row stays pending and is skipped as missed at the
+            # next start.
+            logger.exception("Recording one-time run %d as started (run %d) failed", run.id, run_id)
+            return False
+        return True
+
+    async def _skip_once(self, run: _PendingRun, reason: str) -> None:
+        """Record a pending one-time run ``skipped`` with ``reason`` and log it."""
+        if await self._finish_pending(run.id, status=ScheduledRunStatus.SKIPPED, reason=reason):
+            logger.warning("One-time run %d of %s skipped: %s", run.id, run.script_id, reason)
+
+    async def _skip_after_error(self, run: _PendingRun) -> None:
+        """Record a one-time run whose start failed unexpectedly; errors are only logged."""
+        try:
+            await self._finish_pending(
+                run.id, status=ScheduledRunStatus.SKIPPED, reason=INTERNAL_ERROR_REASON
+            )
+        except Exception:
+            logger.exception("Recording one-time run %d as skipped failed", run.id)
 
     async def _finish_pending(self, scheduled_run_id: int, **values: object) -> bool:
         """Update a one-time run that is still pending; return whether it was."""
@@ -311,13 +400,6 @@ class Scheduler:
             )
             await session.commit()
         return bool(cast(CursorResult[Any], result).rowcount)
-
-    async def _update(self, scheduled_run_id: int, **values: object) -> None:
-        async with self._sessionmaker() as session:
-            await session.execute(
-                update(ScheduledRun).where(ScheduledRun.id == scheduled_run_id).values(**values)
-            )
-            await session.commit()
 
     async def _on_reload(self) -> None:
         if not self._stopping:
@@ -356,11 +438,14 @@ class Scheduler:
         while not self._stopping:
             self._wake.clear()
             try:
-                await self.fire_due()
+                ok = await self.fire_due()
                 wake_at = self._wake_at()
             except Exception:
                 logger.exception("Scheduler pass failed")
-                wake_at = self._clock.now() + RETRY_DELAY
+                ok = False
+                wake_at = self._clock.now()
+            if not ok:
+                wake_at = max(wake_at, self._clock.now() + RETRY_DELAY)
             if not self._stopping:
                 await self._sleep_until(wake_at)
 
