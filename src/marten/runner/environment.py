@@ -16,7 +16,7 @@ from marten.runner.params import ParamValue, format_param
 UV_CACHE_FOLDER = "uv-cache"
 """Folder in ``DATA_DIR`` where ``uv`` caches script dependencies."""
 
-RESERVED_VARIABLES = frozenset({"TZ", "UV_CACHE_DIR"})
+RESERVED_VARIABLES = frozenset({"TZ", "UV_CACHE_DIR", "UV_PYTHON_DOWNLOADS"})
 RESERVED_PREFIXES = ("RUN_", "PARAM_")
 """Variables Marten sets for a run; secrets cannot use these names."""
 
@@ -29,7 +29,7 @@ def check_secret_names(names: Iterable[str]) -> None:
     if clashes:
         msg = (
             f"secret(s) {', '.join(clashes)} clash with variables set by Marten "
-            "(TZ, UV_CACHE_DIR, RUN_*, PARAM_*); rename them"
+            "(TZ, UV_CACHE_DIR, UV_PYTHON_DOWNLOADS, RUN_*, PARAM_*); rename them"
         )
         raise RunStartError(msg)
 
@@ -67,6 +67,8 @@ def build_environment(
     own: dict[str, str] = {
         "TZ": timezone,
         "UV_CACHE_DIR": str(data_dir / UV_CACHE_FOLDER),
+        # Scripts use the Python in the image; uv never downloads one.
+        "UV_PYTHON_DOWNLOADS": "never",
         "RUN_ID": str(context.run_id),
         "RUN_TRIGGER": context.trigger,
     }

@@ -5,6 +5,7 @@ This is the only module that reads the process environment.
 
 import os
 import re
+import sys
 from datetime import timedelta
 from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
@@ -316,9 +317,33 @@ def _describe(error: ErrorDetails) -> list[str]:
     return [f"{variable}: {message}"]
 
 
+def _app_venv_bin() -> str | None:
+    """The bin folder of the virtualenv the app runs in, or ``None`` outside one."""
+    if sys.prefix == sys.base_prefix:
+        return None
+    return os.path.normpath(Path(sys.prefix) / "bin")
+
+
+def _script_path(path: str) -> str:
+    """``PATH`` without the app's virtualenv, so ``uv run`` cannot pick the app's Python."""
+    venv_bin = _app_venv_bin()
+    folders = path.split(os.pathsep)
+    return os.pathsep.join(
+        folder for folder in folders if folder and os.path.normpath(folder) != venv_bin
+    )
+
+
 def inherited_script_environment() -> dict[str, str]:
-    """The allowlisted variables of the app's environment, passed on to local scripts."""
-    return {name: os.environ[name] for name in INHERITED_SCRIPT_VARIABLES if name in os.environ}
+    """The allowlisted variables of the app's environment, passed on to local scripts.
+
+    The app's virtualenv is taken out of ``PATH``: scripts get their own environments.
+    """
+    inherited = {
+        name: os.environ[name] for name in INHERITED_SCRIPT_VARIABLES if name in os.environ
+    }
+    if "PATH" in inherited:
+        inherited["PATH"] = _script_path(inherited["PATH"])
+    return inherited
 
 
 def load_settings() -> Settings:

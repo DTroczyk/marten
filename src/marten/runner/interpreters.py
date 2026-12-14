@@ -8,14 +8,15 @@ from marten.runner.errors import RunStartError
 def interpreter_argv(command: Path) -> list[str]:
     """The argument list that runs the local script file ``command``.
 
-    ``.py`` files run with ``uv run`` (so PEP 723 dependencies are installed), ``.sh`` files
+    ``.py`` files run with ``uv run --no-project`` (PEP 723 dependencies are installed;
+    a ``pyproject.toml`` in the scripts folder is ignored), ``.sh`` files
     with ``bash``. This is the one place that maps a script to its interpreter, so an
     optional ``run.interpreter`` can be added here later. Raises :class:`RunStartError` for
     any other extension.
     """
     match command.suffix:
         case ".py":
-            return ["uv", "run", str(command)]
+            return ["uv", "run", "--no-project", str(command)]
         case ".sh":
             return ["bash", str(command)]
         case suffix:

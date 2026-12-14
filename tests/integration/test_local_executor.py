@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from marten.config import inherited_script_environment
 from marten.hardening import PR_SET_DUMPABLE, make_process_undumpable
 from marten.runner.errors import RunStartError
 from marten.runner.executor import ExecutionRequest, ExecutionResult
@@ -105,6 +106,20 @@ async def test_python_scripts_run_with_uv(tmp_path: Path) -> None:
     result, output = await run_script(tmp_path, body, name="main.py", environment=environment)
     assert output.texts() == ["hello from python", "x-value"]
     assert result.exit_code == 4
+
+
+async def test_python_scripts_do_not_use_the_app_virtualenv_or_a_project(tmp_path: Path) -> None:
+    script_dir = tmp_path / "script"
+    script_dir.mkdir()
+    (script_dir / "pyproject.toml").write_text(
+        '[project]\nname = "scripts"\nversion = "0"\ndependencies = ["not-a-real-package-xyz"]\n'
+    )
+    body = "import sys\nprint(sys.prefix)\n"
+    environment = base_environment(tmp_path) | {"PATH": inherited_script_environment()["PATH"]}
+    result, output = await run_script(tmp_path, body, name="main.py", environment=environment)
+    assert result.exit_code == 0
+    assert output.texts() != [sys.prefix]
+    assert not (script_dir / ".venv").exists()
 
 
 async def test_large_output_and_a_very_long_line(tmp_path: Path) -> None:

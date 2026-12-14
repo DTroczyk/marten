@@ -63,7 +63,7 @@ External services: the Docker host (SSH), configured event sinks such as Seq (HT
 2. The request is checked (valid manifest, known parameters of the right type, every listed secret available); a rejected request creates no run. A run row is created. The concurrency policy is checked: if the script is already running, the new run is skipped (`skip`) or waits (`queue`).
 3. Event `RunStarted`.
 4. Process start:
-   - local `.py` → `uv run <command>`; local `.sh` → `bash <command>`; working directory = the script folder;
+   - local `.py` → `uv run --no-project <command>` (a `pyproject.toml` in the scripts folder is ignored; dependencies come from PEP 723 metadata); local `.sh` → `bash <command>`; working directory = the script folder;
    - host → the `run.command` over SSH to the named host, as its configured user.
 5. stdout and stderr are streamed line by line to the log file, to connected browsers (SSE) and as `RunOutput` events.
 6. End: exit code and duration recorded; event `RunFinished`, `RunFailed` or `RunTimedOut`. On timeout the whole process group (or the remote command) is terminated: SIGTERM, then SIGKILL after 10 s. Processes a local script leaves running in its process group are killed when it exits.
@@ -144,7 +144,7 @@ Invalid manifests do not crash the app: the script is listed with its validation
 | `RUN_OUTPUT_DIR` | local runs only: folder whose files are shown in the UI |
 | secrets | only those listed in `secrets` |
 
-Local scripts run as the app's user, so they are trusted code: they can read `/config/secrets.env` and `/data`, though not the app's own environment (§7). Nothing else from the app's environment reaches a local script except `PATH`, `HOME`, `LANG` and `LC_ALL`; `TZ` is set to the configured time zone and `UV_CACHE_DIR` to `/data/uv-cache`. `TZ`, `UV_CACHE_DIR`, `RUN_*` and `PARAM_*` are reserved: a run whose listed secrets use these names is refused.
+Local scripts run as the app's user, so they are trusted code: they can read `/config/secrets.env` and `/data`, though not the app's own environment (§7). Nothing else from the app's environment reaches a local script except `PATH`, `HOME`, `LANG` and `LC_ALL`; `PATH` never includes the app's own virtualenv. `TZ` is set to the configured time zone, `UV_CACHE_DIR` to `/data/uv-cache` and `UV_PYTHON_DOWNLOADS` to `never` (scripts use the Python in the image). `TZ`, `UV_CACHE_DIR`, `UV_PYTHON_DOWNLOADS`, `RUN_*` and `PARAM_*` are reserved: a run whose listed secrets use these names is refused.
 
 `secrets.env` holds one `KEY=VALUE` per line; blank lines and lines starting with `#` are ignored, one pair of surrounding single or double quotes is removed, and there is no interpolation or escaping. It is read at every run start, so edits apply without a restart. A listed secret that is missing makes the run fail to start with an error naming the key.
 

@@ -198,6 +198,7 @@ async def test_environment_has_params_run_values_and_listed_secrets_only(
     assert environment["RUN_OUTPUT_DIR"] == str(output_dir)
     assert environment["TZ"] == "Europe/Warsaw"
     assert environment["UV_CACHE_DIR"] == str(harness.settings.data_dir / "uv-cache")
+    assert environment["UV_PYTHON_DOWNLOADS"] == "never"
     assert environment["TOKEN"] == MASK
     assert "UNLISTED" not in environment
     assert "APP_SECRET_KEY" not in environment
