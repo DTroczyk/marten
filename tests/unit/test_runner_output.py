@@ -4,7 +4,7 @@ import asyncio
 from datetime import UTC, datetime
 
 from marten.runner.local import read_lines
-from marten.runner.output import OutputBroker, OutputLine, Stream, StreamEnd
+from marten.runner.output import OutputBroker, OutputLine, Stream, StreamEnd, split_line
 
 NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 
@@ -65,6 +65,17 @@ def test_slow_subscriber_is_disconnected_with_overflow() -> None:
     ]
     broker.close()
     assert drain(fast) == [OutputLine(4, "stdout", "after", NOW), StreamEnd.CLOSED]
+
+
+def test_short_lines_are_not_split() -> None:
+    assert split_line("short", 10) == ["short"]
+
+
+def test_display_split_keeps_utf8_characters_whole() -> None:
+    text = "ab" + "ż" * 5  # 2 + 10 bytes
+    pieces = split_line(text, 5)
+    assert pieces == ["abż", "żż", "żż"]
+    assert "".join(pieces) == text
 
 
 async def read_all(data: bytes, max_line_bytes: int, chunks: int = 1) -> list[str]:

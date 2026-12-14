@@ -32,8 +32,13 @@ DRAIN_TIMEOUT = 5.0
 Output pipes stay open only if a process escaped the group (``setsid``); reading stops then.
 """
 
-MAX_LINE_BYTES = 64 * 1024
-"""Longer lines are split into pieces of at most this many bytes."""
+MAX_LINE_BYTES = 1024 * 1024
+"""Longer lines are split into pieces of at most this many bytes.
+
+This only bounds memory: the run service masks secrets in whole lines and splits them for
+display afterwards, so a secret is never cut in half before masking unless it crosses this
+limit.
+"""
 
 READ_SIZE = 64 * 1024
 

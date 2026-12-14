@@ -17,6 +17,9 @@ type Stream = Literal["stdout", "stderr"]
 SUBSCRIBER_QUEUE_SIZE = 10_000
 """Lines buffered per subscriber before it is disconnected."""
 
+DISPLAY_LINE_BYTES = 64 * 1024
+"""Longer lines are shown and sent as events in pieces of at most this many bytes."""
+
 
 @dataclass(frozen=True, slots=True)
 class OutputLine:
@@ -96,3 +99,23 @@ class OutputBroker:
     def _end(self, queue: Subscription, end: StreamEnd) -> None:
         self._subscribers.discard(queue)
         queue.put_nowait(end)
+
+
+def split_line(text: str, max_bytes: int = DISPLAY_LINE_BYTES) -> list[str]:
+    """Split ``text`` into pieces of at most ``max_bytes`` UTF-8 bytes (at least 4).
+
+    Pieces never split a character. Split only after masking, so no secret is cut in half.
+    """
+    raw = text.encode()
+    if len(raw) <= max_bytes:
+        return [text]
+    pieces: list[str] = []
+    start = 0
+    while len(raw) - start > max_bytes:
+        cut = start + max_bytes
+        while raw[cut] & 0xC0 == 0x80:  # a continuation byte: move to the character start
+            cut -= 1
+        pieces.append(raw[start:cut].decode())
+        start = cut
+    pieces.append(raw[start:].decode())
+    return pieces

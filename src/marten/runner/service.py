@@ -35,7 +35,7 @@ from marten.runner.environment import RunContext, build_environment, check_secre
 from marten.runner.errors import RunStartError
 from marten.runner.executor import ExecutionRequest, ExecutionResult, Executor
 from marten.runner.local import LocalExecutor
-from marten.runner.output import OutputBroker, Stream
+from marten.runner.output import OutputBroker, Stream, split_line
 from marten.runner.params import ParamValue, resolve_params
 from marten.runner.secrets import SecretProvider
 
@@ -277,20 +277,24 @@ class RunService:
         )
 
     async def _on_line(self, active: _ActiveRun, stream: Stream, text: str) -> None:
-        """Mask a line, then hand it to subscribers and emit it as ``RunOutput``."""
-        text = active.masker.mask(text)
-        line = active.broker.publish(stream, text, utcnow())
-        self._events.emit(
-            run_output(
-                script=active.script_id,
-                run_id=active.run_id,
-                trigger=active.trigger,
-                target=active.target,
-                line=text,
-                stream=stream,
-                timestamp=line.timestamp,
+        """Mask a whole line, then hand its display pieces to subscribers and as events.
+
+        Masking comes before :func:`split_line`, so a secret crossing a piece boundary is
+        still masked.
+        """
+        for piece in split_line(active.masker.mask(text)):
+            line = active.broker.publish(stream, piece, utcnow())
+            self._events.emit(
+                run_output(
+                    script=active.script_id,
+                    run_id=active.run_id,
+                    trigger=active.trigger,
+                    target=active.target,
+                    line=piece,
+                    stream=stream,
+                    timestamp=line.timestamp,
+                )
             )
-        )
 
     async def _finish(self, active: _ActiveRun, result: ExecutionResult, duration_ms: int) -> None:
         """Record how the run ended and emit the matching event."""

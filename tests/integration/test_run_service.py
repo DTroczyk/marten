@@ -227,6 +227,27 @@ async def test_secrets_are_masked_for_subscribers_and_events(
     assert SECRET not in caplog.text
 
 
+async def test_secret_crossing_the_display_split_is_masked(harness: Harness) -> None:
+    (harness.settings.config_dir / "secrets.env").write_text(f"TOKEN={SECRET}\n")
+    # Unmasked, this line is longer than one display piece; masked, it fits into one.
+    body = "printf 'a%.0s' $(seq 1 65520)\necho \"$TOKEN tail\"\n"
+    harness.add_script("fits", body, secrets=["TOKEN"])
+    # Masked, this line still needs two pieces; the cut falls inside the mask.
+    body = "printf 'a%.0s' $(seq 1 65534)\necho \"$TOKEN\"\n"
+    harness.add_script("splits", body, secrets=["TOKEN"])
+    await harness.registry.reload()
+
+    await harness.run("fits")
+    assert harness.lines() == ["a" * 65520 + f"{MASK} tail"]
+
+    harness.events.events.clear()
+    await harness.run("splits")
+    pieces = harness.lines()
+    assert len(pieces) == 2
+    assert "".join(pieces) == "a" * 65534 + MASK
+    assert not any(part in piece for piece in pieces for part in ("super", "token-value"))
+
+
 async def test_secret_too_short_to_mask_prevents_the_run(harness: Harness) -> None:
     (harness.settings.config_dir / "secrets.env").write_text("PIN=123\n")
     harness.add_script("pin", "true\n", secrets=["PIN"])
