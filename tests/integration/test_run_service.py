@@ -206,10 +206,9 @@ async def test_environment_has_params_run_values_and_listed_secrets_only(
 async def test_secrets_are_masked_for_subscribers_and_events(
     harness: Harness, caplog: pytest.LogCaptureFixture
 ) -> None:
-    (harness.settings.config_dir / "secrets.env").write_text(f"TOKEN={SECRET}\nSHORT=ab\n")
+    (harness.settings.config_dir / "secrets.env").write_text(f"TOKEN={SECRET}\n")
     harness.add_script(
-        "leaky", 'echo "token=$TOKEN"\necho "$TOKEN" >&2\necho "short=$SHORT"\n',
-        secrets=["TOKEN", "SHORT"],
+        "leaky", 'echo "token=$TOKEN"\necho "$TOKEN" >&2\n', secrets=["TOKEN"],
     )  # fmt: skip
     await harness.registry.reload()
     with caplog.at_level(logging.WARNING):
@@ -222,11 +221,19 @@ async def test_secrets_are_masked_for_subscribers_and_events(
     while not queue.empty():
         received.append(queue.get_nowait())
     texts = sorted(item.text for item in received if isinstance(item, OutputLine))
-    assert texts == sorted([f"token={MASK}", MASK, "short=ab"])
+    assert texts == sorted([f"token={MASK}", MASK])
     assert received[-1] is StreamEnd.CLOSED
     assert sorted(harness.lines()) == texts
-    assert "Secret SHORT of leaky is too short to be masked in output" in caplog.text
     assert SECRET not in caplog.text
+
+
+async def test_secret_too_short_to_mask_prevents_the_run(harness: Harness) -> None:
+    (harness.settings.config_dir / "secrets.env").write_text("PIN=123\n")
+    harness.add_script("pin", "true\n", secrets=["PIN"])
+    await harness.registry.reload()
+    with pytest.raises(RunStartError, match="cannot be masked in output: PIN"):
+        await harness.service.start_run("pin", RunTrigger.MANUAL, {})
+    assert await harness.count_runs() == 0
 
 
 async def test_missing_secret_prevents_the_run(harness: Harness) -> None:

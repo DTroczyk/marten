@@ -1,6 +1,6 @@
 """Replacing secret values with ``***`` before text is written or sent anywhere."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 
 MASK = "***"
 """What every occurrence of a secret value is replaced with."""
@@ -59,13 +59,3 @@ class Masker:
             elif index == 0 or not covered[index - 1]:
                 parts.append(MASK)
         return "".join(parts)
-
-
-def build_masker(secrets: Mapping[str, str]) -> tuple[Masker, list[str]]:
-    """Build a masker from named secrets.
-
-    Returns the masker and the names of non-empty values too short to be masked, so the
-    caller can warn about them by name; the values themselves must never be logged.
-    """
-    too_short = [name for name, value in secrets.items() if 0 < len(value) < MIN_SECRET_LENGTH]
-    return Masker(secrets.values()), too_short

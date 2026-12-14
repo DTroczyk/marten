@@ -30,7 +30,7 @@ from marten.events.model import (
 )
 from marten.manifest import ManifestRegistry, ScriptEntry, ScriptManifest
 from marten.manifest.model import LOCAL_TARGET
-from marten.masking import Masker, build_masker
+from marten.masking import MIN_SECRET_LENGTH, Masker
 from marten.runner.environment import RunContext, build_environment, check_secret_names
 from marten.runner.errors import RunStartError
 from marten.runner.executor import ExecutionRequest, ExecutionResult, Executor
@@ -213,9 +213,14 @@ class RunService:
         resolved = resolve_params(manifest, params)
         check_secret_names(manifest.secrets)
         secrets = await self._secrets.get(manifest.secrets)
-        masker, too_short = build_masker(secrets)
-        for name in too_short:
-            logger.warning("Secret %s of %s is too short to be masked in output", name, script_id)
+        unmaskable = [n for n in manifest.secrets if 0 < len(secrets[n]) < MIN_SECRET_LENGTH]
+        if unmaskable:
+            msg = (
+                f"secret(s) shorter than {MIN_SECRET_LENGTH} characters cannot be masked"
+                f" in output: {', '.join(unmaskable)}"
+            )
+            raise RunStartError(msg)
+        masker = Masker(secrets.values())
         return _PreparedRun(entry, manifest, executor, resolved, secrets, masker)
 
     async def _execute(self, active: _ActiveRun, prepared: _PreparedRun) -> None:
