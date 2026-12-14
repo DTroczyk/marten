@@ -99,17 +99,14 @@ async def test_running_events_without_sinks_changes_nothing(env: pytest.MonkeyPa
         assert app_logger.handlers == handlers_before
 
 
-def test_create_dispatcher_builds_the_listed_sinks(
-    env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_create_dispatcher_builds_the_listed_sinks(env: pytest.MonkeyPatch) -> None:
     env.setenv("EVENT_SINKS", "seq")
     env.setenv("SEQ_URL", "http://seq:5341")
-    env.setenv("SEQ_API_KEY", "abc")
-    with caplog.at_level(logging.WARNING, logger="marten.events"):
-        dispatcher = lifecycle.create_dispatcher(load_settings())
+    env.setenv("SEQ_API_KEY", "seq-api-key-value")
+    dispatcher = lifecycle.create_dispatcher(load_settings())
     assert dispatcher.enabled
     assert [type(c.sink) for c in dispatcher._channels] == [SeqSink]
-    assert "SEQ_API_KEY is too short to be masked in events" in caplog.text
+    assert dispatcher._masker.mask("key seq-api-key-value") == "key ***"
 
 
 def test_each_notify_url_is_masked_on_its_own(env: pytest.MonkeyPatch) -> None:

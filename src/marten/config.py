@@ -32,6 +32,7 @@ from pydantic_settings import (
 
 from marten.durations import parse_duration
 from marten.events.sinks import SINK_TYPES
+from marten.masking import MIN_SECRET_LENGTH
 
 SECRET_FIELDS = ("app_password_hash", "app_secret_key", "seq_api_key", "notify_urls")
 """Settings that may also be given as ``<NAME>_FILE`` and are never logged or shown."""
@@ -170,6 +171,15 @@ class Settings(BaseSettings):
     def _check_secret_key(cls, value: SecretStr) -> SecretStr:
         if len(value.get_secret_value()) < MIN_SECRET_KEY_LENGTH:
             msg = f"must be at least {MIN_SECRET_KEY_LENGTH} characters long"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("seq_api_key")
+    @classmethod
+    def _check_seq_api_key(cls, value: SecretStr | None) -> SecretStr | None:
+        # Shorter values could not be masked in events and logs (see masking.py).
+        if value is not None and len(value.get_secret_value()) < MIN_SECRET_LENGTH:
+            msg = f"must be at least {MIN_SECRET_LENGTH} characters long"
             raise ValueError(msg)
         return value
 

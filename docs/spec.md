@@ -209,7 +209,7 @@ At startup, an unknown name in `EVENT_SINKS` or a listed sink with missing requi
 | `SCRIPTS_DIR` / `DATA_DIR` / `CONFIG_DIR` | no | defaults `/scripts`, `/data`, `/config` |
 | `KEEP_RUNS_DEFAULT` | no | default `3` |
 | `EVENT_SINKS` | no | comma-separated event sinks, e.g. `seq`; default empty (no central logging) |
-| `SEQ_URL`, `SEQ_API_KEY` | when `seq` is in `EVENT_SINKS` | `SEQ_URL` required; `SEQ_API_KEY` optional |
+| `SEQ_URL`, `SEQ_API_KEY` | when `seq` is in `EVENT_SINKS` | `SEQ_URL` required; `SEQ_API_KEY` optional, at least 4 characters (shorter values could not be masked) |
 | `SSH_HOST`, `SSH_PORT`, `SSH_USER` | for host scripts | define the host named `host` |
 | `SSH_KEY_PATH`, `SSH_KNOWN_HOSTS_PATH` | no | defaults under `/config/ssh/` |
 | `NOTIFY_URLS` | no | M2: comma-separated [Apprise](https://github.com/caronc/apprise) URLs, e.g. `discord://<webhook_id>/<webhook_token>`; notifications disabled when empty |

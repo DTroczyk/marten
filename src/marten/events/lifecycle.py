@@ -8,9 +8,7 @@ from marten.config import SECRET_FIELDS, Settings
 from marten.events.app_errors import AppErrorHandler
 from marten.events.dispatcher import EventDispatcher
 from marten.events.sinks import SINK_TYPES
-from marten.masking import build_masker
-
-logger = logging.getLogger(__name__)
+from marten.masking import Masker
 
 APP_LOGGER = "marten"
 """Logger whose errors become ``AppError`` events."""
@@ -38,10 +36,8 @@ def create_dispatcher(settings: Settings) -> EventDispatcher:
     sinks = [SINK_TYPES[name].create(settings) for name in settings.event_sinks]
     if not sinks:
         return EventDispatcher([])
-    masker, too_short = build_masker(_secret_settings(settings))
-    for name in too_short:
-        logger.warning("%s is too short to be masked in events", name)
-    return EventDispatcher(sinks, masker)
+    # Secret settings are long enough to be masked: their validators enforce it.
+    return EventDispatcher(sinks, Masker(_secret_settings(settings).values()))
 
 
 @asynccontextmanager
