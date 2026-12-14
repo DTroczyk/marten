@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from marten.config import INHERITED_SCRIPT_VARIABLES
-from marten.runner.errors import RunStartError
+from marten.runner.errors import ReservedSecretNamesError
 from marten.runner.params import ParamValue, format_param
 
 UV_CACHE_FOLDER = "uv-cache"
@@ -22,16 +22,12 @@ RESERVED_PREFIXES = ("RUN_", "PARAM_")
 
 
 def check_secret_names(names: Iterable[str]) -> None:
-    """Raise :class:`RunStartError` naming secrets that would replace Marten's variables."""
+    """Raise :class:`ReservedSecretNamesError` for secrets that would replace Marten's variables."""
     clashes = sorted(
         name for name in names if name in RESERVED_VARIABLES or name.startswith(RESERVED_PREFIXES)
     )
     if clashes:
-        msg = (
-            f"secret(s) {', '.join(clashes)} clash with variables set by Marten "
-            "(TZ, UV_CACHE_DIR, UV_PYTHON_DOWNLOADS, RUN_*, PARAM_*); rename them"
-        )
-        raise RunStartError(msg)
+        raise ReservedSecretNamesError(clashes)
 
 
 @dataclass(frozen=True)

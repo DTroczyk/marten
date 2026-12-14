@@ -58,6 +58,9 @@ REMOTE_VARIABLES = ("RUN_ID", "RUN_TRIGGER")
 PARAM_PREFIX = "PARAM_"
 """A host run gets only these variables and the ``PARAM_*`` ones (spec §4)."""
 
+MAX_REMOTE_COMMAND_BYTES = 120 * 1024
+"""Longest command sent to a host: the remote shell gets it as one argument, and Linux limits
+a single argument to 128 KiB. Shell quoting can make parameter values several times longer."""
 GROUP_MARKER = "__MARTEN_PGID__"
 """Start of the stdout line that reports the remote process group; never shown."""
 
@@ -223,12 +226,19 @@ class SshExecutor:
     async def run(self, request: ExecutionRequest, on_line: LineCallback) -> ExecutionResult:
         """Run ``run.command`` on the host, stream its output and return how it ended.
 
-        Raises :class:`RunStartError` if the host cannot be reached, its key is not the
-        pinned one, it rejects Marten's key or the command cannot be started.
+        Raises :class:`RunStartError` if the command with its parameters is too long for
+        the host, the host cannot be reached, its key is not the pinned one, it rejects
+        Marten's key or the command cannot be started.
         """
         marker = f"{GROUP_MARKER}{uuid.uuid4().hex}"
         environment = remote_environment(request.environment)
         command = build_remote_command(request.command, environment, marker)
+        if len(command.encode("utf-8", "surrogatepass")) > MAX_REMOTE_COMMAND_BYTES:
+            msg = (
+                "parameters too long for a remote run: the command sent to the host must not"
+                f" be longer than {MAX_REMOTE_COMMAND_BYTES // 1024} KiB"
+            )
+            raise RunStartError(msg)
         connection = await self._connect()
         try:
             process = await self._start(connection, command)

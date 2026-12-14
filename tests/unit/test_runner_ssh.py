@@ -179,8 +179,8 @@ def make_host(tmp_path: Path, *, port: int = 22) -> HostConfig:
     return HostConfig("host", "127.0.0.1", port, "runner", key_path, known_hosts_path)
 
 
-async def start_error(host: HostConfig) -> str:
-    request = ExecutionRequest(Path("/"), "true", {}, timeout=10)
+async def start_error(host: HostConfig, environment: dict[str, str] | None = None) -> str:
+    request = ExecutionRequest(Path("/"), "true", environment or {}, timeout=10)
 
     async def ignore(stream: Stream, text: str) -> None:
         raise AssertionError(text)
@@ -226,6 +226,13 @@ async def test_connection_refused(tmp_path: Path) -> None:
     port = free_port()
     message = await start_error(make_host(tmp_path, port=port))
     assert message.startswith(f"cannot connect to host 'host' (127.0.0.1:{port})")
+
+
+async def test_too_long_command_is_refused_before_connecting(tmp_path: Path) -> None:
+    # Every quote becomes five characters in the remote command: 30 KiB grow to 150 KiB.
+    host = make_host(tmp_path, port=free_port())
+    message = await start_error(host, {"PARAM_TEXT": "'" * 30 * 1024})
+    assert message.startswith("parameters too long for a remote run")
 
 
 @pytest.mark.parametrize("error", [KeyError, OSError])

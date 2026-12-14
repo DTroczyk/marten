@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 11:41+0000\n"
+"POT-Creation-Date: 2026-12-14 15:18+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -65,6 +65,115 @@ msgstr "Webhook"
 #: src/marten/web/templates/_labels.html
 msgid "Local"
 msgstr "Lokalnie"
+
+#: src/marten/web/templates/_labels.html
+msgid "This field is required."
+msgstr "To pole jest wymagane."
+
+#: src/marten/web/templates/_labels.html
+msgid "Tick the box or leave it empty."
+msgstr "Zaznacz pole albo zostaw je puste."
+
+#: src/marten/web/templates/_labels.html
+msgid "Enter a number, for example 3 or 2.5."
+msgstr "Wpisz liczbę, na przykład 3 lub 2.5."
+
+#: src/marten/web/templates/_labels.html
+msgid "This number is too large."
+msgstr "Ta liczba jest za duża."
+
+#: src/marten/web/templates/_labels.html
+msgid "Remove the NUL characters."
+msgstr "Usuń znaki NUL."
+
+#: src/marten/web/templates/_labels.html
+msgid "Choose one of the options."
+msgstr "Wybierz jedną z opcji."
+
+#: src/marten/web/templates/_labels.html
+#, python-format
+msgid "This value is too long: at most %(size)s KiB."
+msgstr "Ta wartość jest za długa: najwyżej %(size)s KiB."
+
+#: src/marten/web/templates/_labels.html
+msgid "This value is not valid."
+msgstr "Ta wartość jest nieprawidłowa."
+
+#: src/marten/web/templates/_run_form.html
+msgid "The run was not started. Check the fields below."
+msgstr "Skrypt nie został uruchomiony. Sprawdź pola poniżej."
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid "These secrets are missing from secrets.env: %(names)s."
+msgstr "Brakuje tych sekretów w pliku secrets.env: %(names)s."
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid ""
+"These secrets are shorter than %(num)s character, so they cannot be "
+"masked in the log: %(names)s."
+msgid_plural ""
+"These secrets are shorter than %(num)s characters, so they cannot be "
+"masked in the log: %(names)s."
+msgstr[0] ""
+"Te sekrety są krótsze niż %(num)s znak, więc nie można ich ukryć w logu: "
+"%(names)s."
+msgstr[1] ""
+"Te sekrety są krótsze niż %(num)s znaki, więc nie można ich ukryć w logu:"
+" %(names)s."
+msgstr[2] ""
+"Te sekrety są krótsze niż %(num)s znaków, więc nie można ich ukryć w "
+"logu: %(names)s."
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid ""
+"These secret names are reserved for variables set by Marten; rename them:"
+" %(names)s."
+msgstr ""
+"Te nazwy sekretów są zarezerwowane dla zmiennych ustawianych przez "
+"Martena; zmień je: %(names)s."
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid "Running scripts on %(target)s is not supported yet."
+msgstr "Uruchamianie skryptów na %(target)s nie jest jeszcze obsługiwane."
+
+#: src/marten/web/templates/_run_form.html
+msgid "Marten is shutting down. Try again in a moment."
+msgstr "Marten się wyłącza. Spróbuj ponownie za chwilę."
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid ""
+"The script has no parameters named %(names)s any more. Reload the page "
+"and try again."
+msgstr ""
+"Skrypt nie ma już parametrów o nazwach %(names)s. Odśwież stronę i "
+"spróbuj ponownie."
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid "The values are too long together: at most %(size)s KiB."
+msgstr "Wartości są razem za długie: najwyżej %(size)s KiB."
+
+#: src/marten/web/templates/_run_form.html
+#, python-format
+msgid "The run could not be started: %(reason)s"
+msgstr "Nie udało się uruchomić skryptu: %(reason)s"
+
+#: src/marten/web/templates/_run_form.html
+msgid "(none)"
+msgstr "(brak)"
+
+#: src/marten/web/templates/_run_form.html
+msgid "Choose…"
+msgstr "Wybierz…"
+
+#: src/marten/web/templates/_run_form.html
+msgid "Run now"
+msgstr "Uruchom teraz"
 
 #: src/marten/web/templates/_runs.html
 msgid "Run"
@@ -231,6 +340,10 @@ msgid "This script cannot run until its script.yaml is fixed:"
 msgstr ""
 "Tego skryptu nie można uruchomić, dopóki jego plik script.yaml nie "
 "zostanie poprawiony:"
+
+#: src/marten/web/templates/script.html
+msgid "Start a run"
+msgstr "Uruchom skrypt"
 
 #: src/marten/web/templates/script.html
 msgid "Recent runs"

@@ -5,6 +5,7 @@ names of the configured hosts, so manifests are validated through :func:`load_ma
 The manifest package knows nothing about SSH: host names are passed in by the caller.
 """
 
+import math
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -13,6 +14,7 @@ from typing import Annotated, Literal
 
 from croniter import CroniterBadDateError, croniter
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -21,6 +23,7 @@ from pydantic import (
     ValidationInfo,
     WithJsonSchema,
     field_validator,
+    model_validator,
 )
 from pydantic_core import ErrorDetails
 
@@ -137,6 +140,17 @@ def _unknown_target_message(target: str, host_names: frozenset[str]) -> str:
     )
 
 
+def _check_no_nul(value: str) -> str:
+    if "\0" in value:
+        msg = "must not contain NUL characters"
+        raise ValueError(msg)
+    return value
+
+
+Text = Annotated[str, AfterValidator(_check_no_nul)]
+"""Text a run may get as a parameter value: without NUL characters."""
+
+
 class _ParamBase(BaseModel):
     model_config = _CONFIG
 
@@ -153,22 +167,27 @@ class TextParam(_ParamBase):
     """A single-line text field."""
 
     type: Literal["text"]
-    default: str | None = None
+    default: Text | None = None
 
 
 class TextareaParam(_ParamBase):
     """A multi-line text field."""
 
     type: Literal["textarea"]
-    default: str | None = None
+    default: Text | None = None
 
 
 def _check_number(value: object) -> object:
     # One clear error instead of one per member of the int | float union.
-    if value is None or (isinstance(value, int | float) and not isinstance(value, bool)):
+    if value is None:
         return value
-    msg = "must be a number"
-    raise ValueError(msg)
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        msg = "must be a number"
+        raise ValueError(msg)
+    if not math.isfinite(value):
+        msg = "must be a finite number"
+        raise ValueError(msg)
+    return value
 
 
 class NumberParam(_ParamBase):
@@ -189,7 +208,7 @@ class SelectParam(_ParamBase):
     """A choice from a fixed list of options."""
 
     type: Literal["select"]
-    options: Annotated[list[str], Field(min_length=1)]
+    options: Annotated[list[Text], Field(min_length=1)]
     default: str | None = None
 
     @field_validator("options")
@@ -322,6 +341,24 @@ class ScriptManifest(BaseModel):
             msg = f"duplicate parameter name(s): {', '.join(duplicates)}"
             raise ValueError(msg)
         return params
+
+    @model_validator(mode="after")
+    def _check_scheduled_checkboxes(self) -> "ScriptManifest":
+        # Scheduled runs take the defaults, so a required checkbox must be checked by default.
+        if self.schedule.cron is None:
+            return self
+        unchecked = [
+            param.name
+            for param in self.params
+            if isinstance(param, CheckboxParam) and param.required and param.default is not True
+        ]
+        if unchecked:
+            msg = (
+                f"required checkbox(es) {', '.join(unchecked)} must have default: true when"
+                " schedule.cron is set, because scheduled runs use the defaults"
+            )
+            raise ValueError(msg)
+        return self
 
     def effective_keep_runs(self, default: int) -> int:
         """Runs to keep: ``keep_runs`` if set, otherwise ``default`` (``KEEP_RUNS_DEFAULT``)."""
