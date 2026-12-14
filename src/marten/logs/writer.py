@@ -74,7 +74,7 @@ async def _in_thread[**P, T](function: Callable[P, T], *args: P.args, **kwargs: 
 
 def _open_no_follow(path: Path, flags: int) -> int:
     """Open ``path`` with ``flags``, refusing a symbolic link as the last component."""
-    return os.open(path, flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o640)
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
 
 
 def _append(path: Path, data: bytes) -> int:

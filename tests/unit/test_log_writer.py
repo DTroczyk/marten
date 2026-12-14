@@ -270,3 +270,11 @@ def test_load_log_reports_unreadable_files_as_none(
         assert load_log(link) is None
     assert f"Cannot read the run log {link}" in caplog.text
     assert load_log(tmp_path / "missing.txt") == ""
+
+
+async def test_log_files_are_readable_only_by_their_owner(tmp_path: Path) -> None:
+    path = tmp_path / "runs" / "demo" / "1" / "log.txt"
+    writer = RunLogWriter(path, flush_interval=0.05)
+    await writer.write(line(1, "private"))
+    await writer.close()
+    assert path.stat().st_mode & 0o077 == 0
