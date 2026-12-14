@@ -2,6 +2,8 @@
 
 Marten executes arbitrary scripts by design. Its security model (spec §7) relies on access control: run it only on a trusted network (LAN or VPN) and never expose it directly to the internet.
 
+Scripts are trusted code. Local scripts run as the app's user: they cannot read the app's own environment or memory (the app process is marked non-dumpable on Linux), but they can read `/config/secrets.env` (the secrets of every script) and everything in `/data`. Only add scripts you would trust with all of those.
+
 ## Reporting a vulnerability
 
 Please report vulnerabilities **privately** through [GitHub Security Advisories](https://github.com/DTroczyk/marten/security/advisories/new) ("Report a vulnerability" on the Security tab). Do not open a public issue.

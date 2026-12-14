@@ -14,6 +14,7 @@ from marten.config import Settings, inherited_script_environment, load_settings
 from marten.db.engine import create_engine, create_sessionmaker, database_url
 from marten.db.migrate import upgrade_database
 from marten.events.lifecycle import running_events
+from marten.hardening import make_process_undumpable
 from marten.manifest import ManifestRegistry
 from marten.runner.secrets import SECRETS_FILE, SecretsEnvProvider
 from marten.runner.service import RunService
@@ -39,6 +40,8 @@ def manifest_registry(app: FastAPI) -> ManifestRegistry:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Open the database and start background services; stop them at shutdown."""
+    # Scripts run as the same user: keep them from reading this process's environment.
+    make_process_undumpable()
     settings: Settings = app.state.settings
     # Alembic is blocking and runs its own event loop, so it gets a worker thread.
     await asyncio.to_thread(upgrade_database, settings.data_dir)

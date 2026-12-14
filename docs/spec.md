@@ -144,7 +144,7 @@ Invalid manifests do not crash the app: the script is listed with its validation
 | `RUN_OUTPUT_DIR` | local runs only: folder whose files are shown in the UI |
 | secrets | only those listed in `secrets` |
 
-Nothing else from the app's environment reaches a local script except `PATH`, `HOME`, `LANG` and `LC_ALL`; `TZ` is set to the configured time zone and `UV_CACHE_DIR` to `/data/uv-cache`. `TZ`, `UV_CACHE_DIR`, `RUN_*` and `PARAM_*` are reserved: a run whose listed secrets use these names is refused.
+Local scripts run as the app's user, so they are trusted code: they can read `/config/secrets.env` and `/data`, though not the app's own environment (§7). Nothing else from the app's environment reaches a local script except `PATH`, `HOME`, `LANG` and `LC_ALL`; `TZ` is set to the configured time zone and `UV_CACHE_DIR` to `/data/uv-cache`. `TZ`, `UV_CACHE_DIR`, `RUN_*` and `PARAM_*` are reserved: a run whose listed secrets use these names is refused.
 
 `secrets.env` holds one `KEY=VALUE` per line; blank lines and lines starting with `#` are ignored, one pair of surrounding single or double quotes is removed, and there is no interpolation or escaping. It is read at every run start, so edits apply without a restart. A listed secret that is missing makes the run fail to start with an error naming the key.
 
@@ -233,6 +233,7 @@ The panel executes arbitrary code by design. It is protected by access control, 
 - **Container**: the app process never runs as root. The image's entrypoint starts as root only to align the app user with `PUID`/`PGID` and to fix ownership of `/data`, then drops privileges before starting the app. When the container is started with an explicit non-root `user:`, the entrypoint skips this step. No `privileged`, no Docker socket; only `/scripts`, `/config`, `/data` mounted.
 - **SSH to host**: dedicated host user (e.g. `runner`) and a key used only by the app. Recommended `authorized_keys` options: `from="<docker network>",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding`. Root only for specific scripts via `sudoers`. Host key pinned.
 - **Secrets**: stored in `secrets.env`, injected only when listed in the manifest, masked in logs and events.
+- **Scripts and the app**: local scripts run as the app's user. On Linux the app process is marked non-dumpable at startup, so scripts cannot read its environment or memory through `/proc`. They can still read `/config/secrets.env` (every script's secrets) and `/data`; per-script isolation (a separate user for scripts) is planned. Treat every script as trusted code.
 - **Script checks** (M2): `shellcheck` for `.sh`, `ruff` for `.py`, results shown in the editor; informational, not blocking.
 
 ## 8. UI (pages)

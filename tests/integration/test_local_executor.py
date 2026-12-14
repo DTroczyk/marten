@@ -1,12 +1,15 @@
 """Tests for the local executor with real processes: output, exit codes, timeouts, kills."""
 
 import asyncio
+import ctypes
 import os
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
+from marten.hardening import PR_SET_DUMPABLE, make_process_undumpable
 from marten.runner.errors import RunStartError
 from marten.runner.executor import ExecutionRequest, ExecutionResult
 from marten.runner.local import LocalExecutor
@@ -212,3 +215,22 @@ async def test_command_escaping_the_script_folder_is_refused(tmp_path: Path) -> 
     request = ExecutionRequest(script_dir, "run.sh", base_environment(tmp_path), timeout=10)
     with pytest.raises(RunStartError, match="outside the script folder"):
         await FAST.run(request, Collector())
+
+
+def set_dumpable(value: int) -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    assert libc.prctl(PR_SET_DUMPABLE, value, 0, 0, 0) == 0
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="prctl exists only on Linux")
+async def test_scripts_cannot_read_the_environment_of_an_undumpable_app(tmp_path: Path) -> None:
+    body = "cat /proc/$PPID/environ >/dev/null 2>&1 && echo readable || echo denied\n"
+    set_dumpable(1)
+    try:
+        _, before = await run_script(tmp_path, body)
+        assert make_process_undumpable()
+        _, after = await run_script(tmp_path, body)
+    finally:
+        set_dumpable(1)
+    assert before.texts() == ["readable"]
+    assert after.texts() == ["denied"]

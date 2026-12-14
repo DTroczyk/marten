@@ -13,6 +13,7 @@ import yaml
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from marten import main
 from marten.config import Settings, load_settings
 from marten.db.engine import create_engine, create_sessionmaker, database_url
 from marten.db.migrate import upgrade_database
@@ -385,7 +386,12 @@ async def test_unexpected_runner_errors_fail_the_run_without_crashing(
     assert harness.of_type(EventType.RUN_FAILED) == []
 
 
-async def test_app_lifespan_provides_the_run_service(settings: Settings) -> None:
+async def test_app_lifespan_provides_the_run_service_and_protects_the_process(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(main, "make_process_undumpable", lambda: calls.append("undumpable"))
     app = create_app(settings)
     async with app.router.lifespan_context(app):
         assert isinstance(app.state.runs, RunService)
+    assert calls == ["undumpable"]
