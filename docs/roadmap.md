@@ -394,6 +394,8 @@ Estimate: 3h
 Labels: type: feature, area: runner, type: security, priority: p1
 Estimate: 3h
 
+The provider interface, reading `secrets.env` per run, injecting listed secrets and masking output lines and events ship with M1-06; this issue completes the rest.
+
 **Acceptance criteria**
 - [ ] `secrets.env` parsed at startup and on change.
 - [ ] Secrets reach the runner through a small provider interface; `secrets.env` is its first implementation (other providers: M4-07).

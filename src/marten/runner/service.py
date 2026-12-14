@@ -1,0 +1,357 @@
+"""Starting runs and following them to the end (spec §3).
+
+:class:`RunService` lives on ``app.state.runs``. It checks a run request, records the run,
+emits run events and executes the script in a background task, streaming masked output
+lines to the run's :class:`~marten.runner.output.OutputBroker` and as ``RunOutput`` events.
+"""
+
+import asyncio
+import logging
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
+from typing import Any, cast
+
+from sqlalchemy import CursorResult, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from marten.config import Settings
+from marten.db.models import Run, RunStatus, RunTrigger
+from marten.db.types import utcnow
+from marten.events.dispatcher import EventDispatcher
+from marten.events.model import (
+    Event,
+    run_failed,
+    run_finished,
+    run_output,
+    run_started,
+    run_timed_out,
+)
+from marten.manifest import ManifestRegistry, ScriptEntry, ScriptManifest
+from marten.manifest.model import LOCAL_TARGET
+from marten.masking import MIN_SECRET_LENGTH, Masker
+from marten.runner.environment import RunContext, build_environment, check_secret_names
+from marten.runner.errors import RunStartError
+from marten.runner.executor import ExecutionRequest, ExecutionResult, Executor
+from marten.runner.local import LocalExecutor
+from marten.runner.output import OutputBroker, Stream, split_line
+from marten.runner.params import ParamValue, resolve_params
+from marten.runner.secrets import SecretProvider
+
+CANNOT_START_EXIT_CODE = 127
+"""Exit code recorded when the process cannot be started (the shell's "not found")."""
+
+RUNS_FOLDER = "runs"
+"""Folder in ``DATA_DIR`` with one folder per script and run (spec §2)."""
+
+STALE_STATUSES = (RunStatus.RUNNING, RunStatus.QUEUED)
+"""Statuses of runs that cannot still be in progress when the app starts."""
+
+logger = logging.getLogger(__name__)
+
+
+def run_folder(data_dir: Path, script_id: str, run_id: int) -> Path:
+    """The folder of one run: ``<DATA_DIR>/runs/<script>/<run>``."""
+    return data_dir / RUNS_FOLDER / script_id / str(run_id)
+
+
+@dataclass(frozen=True)
+class _PreparedRun:
+    """A checked run request: everything needed to execute it."""
+
+    entry: ScriptEntry
+    manifest: ScriptManifest
+    executor: Executor
+    params: dict[str, ParamValue]
+    secrets: dict[str, str]
+    masker: Masker
+
+
+@dataclass(eq=False)
+class _ActiveRun:
+    """A run whose task has not finished yet."""
+
+    run_id: int
+    script_id: str
+    trigger: RunTrigger
+    target: str
+    masker: Masker
+    broker: OutputBroker
+    task: asyncio.Task[None] | None = None
+
+
+class RunService:
+    """Starts runs, tracks them while they execute and records how they end.
+
+    Call :meth:`start` once the database is ready and :meth:`aclose` at shutdown, which
+    terminates running processes and marks their runs ``interrupted``. ``executors`` maps
+    a ``run.target`` to the executor that runs it; only ``local`` exists for now.
+    """
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        sessionmaker: async_sessionmaker[AsyncSession],
+        registry: ManifestRegistry,
+        events: EventDispatcher,
+        secrets: SecretProvider,
+        inherited_environment: Mapping[str, str],
+        executors: Mapping[str, Executor] | None = None,
+    ) -> None:
+        self._settings = settings
+        self._sessionmaker = sessionmaker
+        self._registry = registry
+        self._events = events
+        self._secrets = secrets
+        self._inherited_environment = dict(inherited_environment)
+        self._executors = dict(executors) if executors is not None else default_executors()
+        self._runs: dict[int, _ActiveRun] = {}
+        self._closing = False
+
+    async def start(self) -> None:
+        """Mark runs left ``running`` or ``queued`` by a previous app process ``interrupted``."""
+        async with self._sessionmaker() as session:
+            result = await session.execute(
+                update(Run)
+                .where(Run.status.in_(STALE_STATUSES))
+                .values(status=RunStatus.INTERRUPTED, finished_at=utcnow())
+            )
+            await session.commit()
+        count = cast(CursorResult[Any], result).rowcount
+        if count:
+            logger.warning("Marked %d run(s) interrupted by the previous shutdown", count)
+
+    async def aclose(self) -> None:
+        """Refuse new runs, mark active runs ``interrupted`` and terminate their processes."""
+        self._closing = True
+        active = list(self._runs.values())
+        if not active:
+            return
+        logger.warning("Interrupting %d active run(s) for shutdown", len(active))
+        await self._update_active(
+            [run.run_id for run in active], status=RunStatus.INTERRUPTED, finished_at=utcnow()
+        )
+        tasks = [run.task for run in active if run.task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        # A task cancelled before its first step never reaches its own cleanup.
+        for run in active:
+            run.broker.close()
+            self._runs.pop(run.run_id, None)
+
+    def output(self, run_id: int) -> OutputBroker | None:
+        """The live output of an active run, or ``None`` once it has ended."""
+        active = self._runs.get(run_id)
+        return active.broker if active is not None else None
+
+    async def wait(self, run_id: int) -> None:
+        """Wait until the run has ended; returns at once for runs that are not active."""
+        active = self._runs.get(run_id)
+        if active is not None and active.task is not None:
+            await asyncio.wait({active.task})
+
+    async def start_run(
+        self, script_id: str, trigger: RunTrigger, params: Mapping[str, ParamValue]
+    ) -> int:
+        """Check the request, record a ``running`` run, emit ``RunStarted`` and execute it.
+
+        Returns the run id without waiting for the run to end. Raises
+        :class:`RunStartError` before anything is recorded when the script is unknown or
+        invalid, its target is not supported, a parameter is wrong or a secret is missing.
+        """
+        if self._closing:
+            msg = "the app is shutting down"
+            raise RunStartError(msg)
+        prepared = await self._prepare(script_id, params)
+        manifest = prepared.manifest
+        run = Run(
+            script_id=script_id,
+            trigger=trigger,
+            target=manifest.run.target,
+            status=RunStatus.RUNNING,
+            params=dict(prepared.params),
+            started_at=utcnow(),
+        )
+        async with self._sessionmaker() as session:
+            session.add(run)
+            await session.commit()
+        if self._closing:
+            # aclose() ran while this request awaited; it cannot see this run any more.
+            await self._update_active([run.id], status=RunStatus.INTERRUPTED, finished_at=utcnow())
+            msg = "the app is shutting down"
+            raise RunStartError(msg)
+        active = _ActiveRun(
+            run_id=run.id,
+            script_id=script_id,
+            trigger=trigger,
+            target=run.target,
+            masker=prepared.masker,
+            broker=OutputBroker(),
+        )
+        self._runs[run.id] = active
+        self._emit(active, run_started)
+        active.task = asyncio.create_task(self._execute(active, prepared), name=f"run-{run.id}")
+        return run.id
+
+    def executor_for(self, target: str) -> Executor:
+        """The executor for ``run.target``; raises :class:`RunStartError` if there is none."""
+        executor = self._executors.get(target)
+        if executor is None:
+            msg = f"running scripts on {target!r} is not supported yet"
+            raise RunStartError(msg)
+        return executor
+
+    async def _prepare(self, script_id: str, params: Mapping[str, ParamValue]) -> _PreparedRun:
+        """Check a run request and fetch its secrets; raises :class:`RunStartError`."""
+        entry = self._registry.get(script_id)
+        if entry is None:
+            msg = f"unknown script {script_id!r}"
+            raise RunStartError(msg)
+        manifest = entry.manifest
+        if manifest is None:
+            msg = f"script {script_id!r} has an invalid script.yaml and cannot be run"
+            raise RunStartError(msg)
+        executor = self.executor_for(manifest.run.target)
+        resolved = resolve_params(manifest, params)
+        check_secret_names(manifest.secrets)
+        secrets = await self._secrets.get(manifest.secrets)
+        unmaskable = [n for n in manifest.secrets if 0 < len(secrets[n]) < MIN_SECRET_LENGTH]
+        if unmaskable:
+            msg = (
+                f"secret(s) shorter than {MIN_SECRET_LENGTH} characters cannot be masked"
+                f" in output: {', '.join(unmaskable)}"
+            )
+            raise RunStartError(msg)
+        masker = Masker(secrets.values())
+        return _PreparedRun(entry, manifest, executor, resolved, secrets, masker)
+
+    async def _execute(self, active: _ActiveRun, prepared: _PreparedRun) -> None:
+        """Run the script and record the result; errors end the run, never the app."""
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        try:
+            request = await self._request(active, prepared)
+            try:
+                result = await prepared.executor.run(request, partial(self._on_line, active))
+            except RunStartError as exc:
+                await self._on_line(active, "stderr", f"marten: {exc}")
+                result = ExecutionResult(exit_code=CANNOT_START_EXIT_CODE)
+            duration_ms = round((loop.time() - started) * 1000)
+            await self._finish(active, result, duration_ms)
+        except Exception:
+            logger.exception("Run %d of %s failed in the runner", active.run_id, active.script_id)
+            duration_ms = round((loop.time() - started) * 1000)
+            await self._update_active(
+                [active.run_id],
+                status=RunStatus.FAILED,
+                finished_at=utcnow(),
+                duration_ms=duration_ms,
+            )
+        finally:
+            active.broker.close()
+            self._runs.pop(active.run_id, None)
+
+    async def _request(self, active: _ActiveRun, prepared: _PreparedRun) -> ExecutionRequest:
+        """Create the run's output folder and describe what to execute."""
+        output_dir: Path | None = None
+        if active.target == LOCAL_TARGET:
+            folder = run_folder(self._settings.data_dir, active.script_id, active.run_id)
+            output_dir = folder / "output"
+            await asyncio.to_thread(output_dir.mkdir, parents=True, exist_ok=True)
+        context = RunContext(
+            run_id=active.run_id,
+            trigger=active.trigger.value,
+            params=prepared.params,
+            output_dir=output_dir,
+        )
+        environment = build_environment(
+            context,
+            inherited=self._inherited_environment,
+            timezone=self._settings.tz,
+            data_dir=self._settings.data_dir,
+            secrets=prepared.secrets,
+        )
+        return ExecutionRequest(
+            script_dir=prepared.entry.path,
+            command=prepared.manifest.run.command,
+            environment=environment,
+            timeout=prepared.manifest.timeout.total_seconds(),
+        )
+
+    async def _on_line(self, active: _ActiveRun, stream: Stream, text: str) -> None:
+        """Mask a whole line, then hand its display pieces to subscribers and as events.
+
+        Masking comes before :func:`split_line`, so a secret crossing a piece boundary is
+        still masked.
+        """
+        for piece in split_line(active.masker.mask(text)):
+            line = active.broker.publish(stream, piece, utcnow())
+            self._events.emit(
+                run_output(
+                    script=active.script_id,
+                    run_id=active.run_id,
+                    trigger=active.trigger,
+                    target=active.target,
+                    line=piece,
+                    stream=stream,
+                    timestamp=line.timestamp,
+                )
+            )
+
+    async def _finish(self, active: _ActiveRun, result: ExecutionResult, duration_ms: int) -> None:
+        """Record how the run ended and emit the matching event."""
+        if result.timed_out:
+            status = RunStatus.TIMED_OUT
+        elif result.exit_code == 0:
+            status = RunStatus.SUCCEEDED
+        else:
+            status = RunStatus.FAILED
+        updated = await self._update_active(
+            [active.run_id],
+            status=status,
+            finished_at=utcnow(),
+            exit_code=result.exit_code,
+            duration_ms=duration_ms,
+        )
+        if not updated:  # interrupted by the shutdown meanwhile
+            return
+        if status is RunStatus.TIMED_OUT:
+            self._emit(active, partial(run_timed_out, duration_ms=duration_ms))
+        elif status is RunStatus.SUCCEEDED:
+            self._emit(active, partial(run_finished, duration_ms=duration_ms))
+        else:
+            failed = partial(run_failed, exit_code=result.exit_code, duration_ms=duration_ms)
+            self._emit(active, failed)
+
+    def _emit(self, active: _ActiveRun, factory: Callable[..., Event]) -> None:
+        """Emit the event ``factory`` builds from the run's common properties."""
+        event = factory(
+            script=active.script_id,
+            run_id=active.run_id,
+            trigger=active.trigger,
+            target=active.target,
+        )
+        self._events.emit(event)
+
+    async def _update_active(self, run_ids: Collection[int], **values: object) -> bool:
+        """Update runs that are still ``running``; return whether any row changed.
+
+        The status condition makes the first final status win, e.g. ``interrupted`` set by
+        the shutdown over a result that arrives just after it.
+        """
+        async with self._sessionmaker() as session:
+            result = await session.execute(
+                update(Run)
+                .where(Run.id.in_(run_ids), Run.status == RunStatus.RUNNING)
+                .values(**values)
+            )
+            await session.commit()
+        return bool(cast(CursorResult[Any], result).rowcount)
+
+
+def default_executors() -> dict[str, Executor]:
+    """The executors available without configuration: ``local``."""
+    return {LOCAL_TARGET: LocalExecutor()}

@@ -60,13 +60,13 @@ External services: the Docker host (SSH), configured event sinks such as Seq (HT
 ## 3. Run lifecycle
 
 1. **Trigger**: manual (UI), cron, one-time, or webhook (M2).
-2. A run row is created. The concurrency policy is checked: if the script is already running, the new run is skipped (`skip`) or waits (`queue`).
+2. The request is checked (valid manifest, known parameters of the right type, every listed secret available); a rejected request creates no run. A run row is created. The concurrency policy is checked: if the script is already running, the new run is skipped (`skip`) or waits (`queue`).
 3. Event `RunStarted`.
 4. Process start:
-   - local `.py` → `uv run <command>`; local `.sh` → `bash <command>`; working directory = the script folder;
+   - local `.py` → `uv run --no-project <command>` (a `pyproject.toml` in the scripts folder is ignored; dependencies come from PEP 723 metadata); local `.sh` → `bash <command>`; working directory = the script folder;
    - host → the `run.command` over SSH to the named host, as its configured user.
 5. stdout and stderr are streamed line by line to the log file, to connected browsers (SSE) and as `RunOutput` events.
-6. End: exit code and duration recorded; event `RunFinished`, `RunFailed` or `RunTimedOut`. On timeout the whole process group (or the remote command) is terminated: SIGTERM, then SIGKILL after 10 s.
+6. End: exit code and duration recorded; event `RunFinished`, `RunFailed` or `RunTimedOut`. On timeout the whole process group (or the remote command) is terminated: SIGTERM, then SIGKILL after 10 s. Processes a local script leaves running in its process group are killed when it exits; a process that leaves the group (e.g. with `setsid`) is not.
 7. Retention: runs beyond `keep_runs` for that script are deleted (database row, log file and outputs).
 
 If the app restarts, runs that were in progress are marked `interrupted`. Missed cron runs are **not** caught up.
@@ -144,6 +144,10 @@ Invalid manifests do not crash the app: the script is listed with its validation
 | `RUN_OUTPUT_DIR` | local runs only: folder whose files are shown in the UI |
 | secrets | only those listed in `secrets` |
 
+Local scripts run as the app's user, so they are trusted code: they can read `/config/secrets.env` and `/data`, though not the app's own environment (§7). Nothing else from the app's environment reaches a local script except `PATH`, `HOME`, `LANG` and `LC_ALL`; `PATH` never includes the app's own virtualenv. `TZ` is set to the configured time zone, `UV_CACHE_DIR` to `/data/uv-cache` and `UV_PYTHON_DOWNLOADS` to `never` (scripts use the Python in the image). `TZ`, `UV_CACHE_DIR`, `UV_PYTHON_DOWNLOADS`, `RUN_*` and `PARAM_*` are reserved: a run whose listed secrets use these names is refused.
+
+`secrets.env` holds one `KEY=VALUE` per line; blank lines and lines starting with `#` are ignored, one pair of surrounding single or double quotes is removed, and there is no interpolation or escaping. It is read at every run start, so edits apply without a restart. A listed secret that is missing makes the run fail to start with an error naming the key.
+
 For host runs, parameters and `RUN_*` values are prepended to the command as `KEY=<shlex-quoted value>`. Secrets are not sent to the host in v1.
 
 Python dependencies are declared with PEP 723 inline metadata in the script; `uv` caches them in `/data/uv-cache`.
@@ -176,7 +180,7 @@ Common properties on every event: `Application`, `Script`, `RunId`, `Trigger`, `
 
 A shared dispatcher sits between the app and the sinks, so every sink behaves the same:
 
-- Secret values are masked before events are built; sinks never see unmasked values. Values shorter than 4 characters are not masked (they would garble ordinary text); a warning names the secret, never its value.
+- Secret values are masked before events are built; sinks never see unmasked values. Values shorter than 4 characters cannot be masked (they would garble ordinary text), so such secret settings are rejected at startup and such script secrets stop the run before it starts.
 - Events are delivered to each sink in batches every 1–2 s.
 - Each sink has its own bounded in-memory buffer (oldest dropped first, with a dropped-event counter written to the app log) and retries while its target is unavailable. One slow or failing sink does not delay the others.
 - Sink problems never fail a run and never block the event loop.
@@ -229,6 +233,7 @@ The panel executes arbitrary code by design. It is protected by access control, 
 - **Container**: the app process never runs as root. The image's entrypoint starts as root only to align the app user with `PUID`/`PGID` and to fix ownership of `/data`, then drops privileges before starting the app. When the container is started with an explicit non-root `user:`, the entrypoint skips this step. No `privileged`, no Docker socket; only `/scripts`, `/config`, `/data` mounted.
 - **SSH to host**: dedicated host user (e.g. `runner`) and a key used only by the app. Recommended `authorized_keys` options: `from="<docker network>",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding`. Root only for specific scripts via `sudoers`. Host key pinned.
 - **Secrets**: stored in `secrets.env`, injected only when listed in the manifest, masked in logs and events.
+- **Scripts and the app**: local scripts run as the app's user. On Linux the app process is marked non-dumpable at startup, so scripts cannot read its environment or memory through `/proc`. They can still read `/config/secrets.env` (every script's secrets) and `/data`; per-script isolation (a separate user for scripts) is planned. Treat every script as trusted code.
 - **Script checks** (M2): `shellcheck` for `.sh`, `ruff` for `.py`, results shown in the editor; informational, not blocking.
 
 ## 8. UI (pages)
@@ -273,7 +278,7 @@ Marten should fit into existing self-hosted setups instead of assuming one tool.
 | Authentication | password (v0.1), reverse proxy header (M2) | — |
 | Reverse proxy | `BASE_PATH`, `TRUSTED_PROXIES` (v0.1) | — |
 | App secrets | env vars or `<NAME>_FILE` (v0.1) | — |
-| Script secrets | `secrets.env` (M2) | other providers: Docker secrets directory, Vault, Infisical, Bitwarden |
+| Script secrets | `secrets.env` (v0.1) | other providers: Docker secrets directory, Vault, Infisical, Bitwarden |
 | Execution targets | `local` and one SSH host named `host` (v0.1) | multiple named SSH hosts in `/config/hosts.yaml` |
 | Interpreters | `.py` → `uv run`, `.sh` → `bash` (v0.1) | optional `run.interpreter` (e.g. `node`, `deno`, any executable present in the image) |
 | Triggers | manual, cron, one-time (v0.1), webhook (M2) | MQTT / Home Assistant |

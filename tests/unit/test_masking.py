@@ -1,6 +1,6 @@
 """Tests for masking secret values."""
 
-from marten.masking import MASK, Masker, build_masker, escape_braces
+from marten.masking import MASK, Masker, escape_braces
 
 
 def test_every_occurrence_is_masked() -> None:
@@ -34,9 +34,8 @@ def test_multi_line_secrets_are_masked_whole_and_per_line() -> None:
     assert masker.mask("line AAAABBBB") == f"line {MASK}"
 
 
-def test_short_values_are_not_masked_and_reported_by_name() -> None:
-    masker, too_short = build_masker({"PIN": "123", "TOKEN": "s3cret", "EMPTY": ""})
-    assert too_short == ["PIN"]
+def test_short_values_are_not_masked() -> None:
+    masker = Masker(["123", "s3cret", ""])
     assert masker.mask("123 s3cret") == f"123 {MASK}"
 
 

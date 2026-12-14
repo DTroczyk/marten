@@ -10,11 +10,14 @@ from fastapi.staticfiles import StaticFiles
 from marten import __version__
 from marten.auth.authenticator import create_authenticator
 from marten.auth.sessions import SessionManager
-from marten.config import Settings, load_settings
+from marten.config import Settings, inherited_script_environment, load_settings
 from marten.db.engine import create_engine, create_sessionmaker, database_url
 from marten.db.migrate import upgrade_database
 from marten.events.lifecycle import running_events
+from marten.hardening import make_process_undumpable
 from marten.manifest import ManifestRegistry
+from marten.runner.secrets import SECRETS_FILE, SecretsEnvProvider
+from marten.runner.service import RunService
 from marten.web import health, home, language, login
 from marten.web.errors import UnhandledErrorMiddleware
 from marten.web.i18n import I18n
@@ -37,6 +40,8 @@ def manifest_registry(app: FastAPI) -> ManifestRegistry:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Open the database and start background services; stop them at shutdown."""
+    # Scripts run as the same user: keep them from reading this process's environment.
+    make_process_undumpable()
     settings: Settings = app.state.settings
     # Alembic is blocking and runs its own event loop, so it gets a worker thread.
     await asyncio.to_thread(upgrade_database, settings.data_dir)
@@ -44,9 +49,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.db_engine = engine
     app.state.db_sessionmaker = create_sessionmaker(engine)
     try:
-        async with running_events(settings) as events, manifest_registry(app):
+        async with running_events(settings) as events, manifest_registry(app) as registry:
             app.state.events = events
-            yield
+            runs = RunService(
+                settings=settings,
+                sessionmaker=app.state.db_sessionmaker,
+                registry=registry,
+                events=events,
+                secrets=SecretsEnvProvider(settings.config_dir / SECRETS_FILE),
+                inherited_environment=inherited_script_environment(),
+            )
+            await runs.start()
+            app.state.runs = runs
+            try:
+                yield
+            finally:
+                await runs.aclose()
     finally:
         await engine.dispose()
 
