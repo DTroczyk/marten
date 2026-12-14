@@ -98,3 +98,13 @@ test-image: pull-base ## Run all checks in the image's test stage, then smoke-te
 	docker build --target test .
 	docker build --target runtime -t marten:local .
 	sh tests/image/test_image.sh marten:local
+
+.PHONY: test-ssh
+
+SSH_COMPOSE = docker compose -f tests/integration/compose.ssh.yaml
+
+test-ssh: ## SSH executor tests against a disposable SSH server container (needs Docker only)
+	docker pull -q debian:bookworm-slim
+	$(SSH_COMPOSE) build
+	MARTEN_UID=$$(id -u) MARTEN_GID=$$(id -g) $(SSH_COMPOSE) run --rm tests; \
+		status=$$?; $(SSH_COMPOSE) down --volumes; exit $$status

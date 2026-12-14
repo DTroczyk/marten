@@ -3,7 +3,7 @@
 import asyncio
 from datetime import UTC, datetime
 
-from marten.runner.local import read_lines
+from marten.runner.lines import read_lines
 from marten.runner.output import OutputBroker, OutputLine, Stream, StreamEnd, split_line
 
 NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)

@@ -1,0 +1,406 @@
+"""The SSH executor: runs a host script's command on a configured host (spec §3, ADR 0004).
+
+The host's key is pinned: it must be listed in the host's ``known_hosts`` file, and an
+unknown or changed key refuses the connection. Only Marten's own key authenticates; the
+SSH agent, passwords and ``~/.ssh/config`` are never used.
+
+The remote command is ``run.command`` exactly as the owner wrote it, run by the remote
+user's login shell. It gets ``RUN_ID``, ``RUN_TRIGGER`` and the ``PARAM_*`` variables as
+``KEY=<shell-quoted value>`` prefixes; secrets and ``RUN_OUTPUT_DIR`` are never sent
+(spec §4). The command starts in its own process group through ``setsid`` (util-linux on
+the host). The wrapper reports the group id on stdout (a marker line the executor removes)
+and kills what is left of the group when the command exits, so background processes end
+with the run like local ones. On timeout or shutdown the executor signals the group over a
+second channel of the same connection: SIGTERM, then SIGKILL after the grace period.
+
+Failing to connect (refused, unknown host key, rejected key) is a
+:class:`~marten.runner.errors.RunStartError`, recorded like a local start failure. Losing
+the connection during a run ends it with exit code 255, as ``ssh`` does.
+"""
+
+import asyncio
+import contextlib
+import logging
+import re
+import shlex
+import signal
+import uuid
+from collections.abc import Mapping
+from typing import Any, cast
+
+import asyncssh
+
+from marten.runner.errors import RunStartError
+from marten.runner.executor import ExecutionRequest, ExecutionResult, LineCallback
+from marten.runner.hosts import HostConfig
+from marten.runner.lines import MAX_LINE_BYTES, read_lines
+from marten.runner.local import CANCEL_GRACE, DRAIN_TIMEOUT, KILL_GRACE
+from marten.runner.output import Stream
+
+CONNECT_TIMEOUT = 30.0
+"""Seconds to establish the connection and log in."""
+
+KEEPALIVE_INTERVAL = 30.0
+"""Seconds between keepalive messages, so a vanished host ends the run."""
+
+SIGNAL_TIMEOUT = 10.0
+"""Seconds to wait for the ``kill`` command that signals the remote process group."""
+
+SSH_ERROR_EXIT_CODE = 255
+"""Exit code recorded when the connection is lost during a run (as ``ssh`` reports it)."""
+
+REMOTE_VARIABLES = ("RUN_ID", "RUN_TRIGGER")
+PARAM_PREFIX = "PARAM_"
+"""A host run gets only these variables and the ``PARAM_*`` ones (spec §4)."""
+
+GROUP_MARKER = "__MARTEN_PGID__"
+"""Start of the stdout line that reports the remote process group; never shown."""
+
+_VARIABLE_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]*")
+_PGID_RE = re.compile(r"[0-9]+")
+
+type _Readers = asyncio.Future[tuple[None, None]]
+
+logger = logging.getLogger(__name__)
+
+
+def remote_environment(environment: Mapping[str, str]) -> dict[str, str]:
+    """The variables of a run's environment that are sent to the host.
+
+    Only ``RUN_ID``, ``RUN_TRIGGER`` and ``PARAM_*``: secrets, ``RUN_OUTPUT_DIR`` and the
+    container's own variables never leave the app.
+    """
+    return {
+        name: value
+        for name, value in environment.items()
+        if name in REMOTE_VARIABLES or name.startswith(PARAM_PREFIX)
+    }
+
+
+def build_remote_command(command: str, environment: Mapping[str, str], marker: str) -> str:
+    """The command line sent to the host for ``run.command`` with ``environment``.
+
+    Every value is quoted with :func:`shlex.quote`, so the remote shell receives it
+    unchanged. ``command`` is passed as one quoted argument to the login shell
+    (``$SHELL -c``), which interprets it exactly once, as ``ssh host '<command>'`` would.
+    The line ``<marker> <pgid>`` reports the command's process group on stdout.
+    """
+    assignments: list[str] = []
+    for name, value in environment.items():
+        if not _VARIABLE_NAME_RE.fullmatch(name):
+            msg = f"{name!r} is not a valid variable name"
+            raise ValueError(msg)
+        assignments.append(f"{name}={shlex.quote(value)}")
+    if not re.fullmatch(r"\w+", marker, re.ASCII):
+        msg = "the marker must consist of letters, digits and underscores"
+        raise ValueError(msg)
+    start = " ".join([*assignments, 'setsid "${SHELL:-/bin/sh}" -c', shlex.quote(command)])
+    return (
+        f"{start} & pid=$!; "
+        f'echo "{marker} $pid"; '
+        'wait "$pid"; status=$?; '
+        'kill -s KILL -- "-$pid" 2>/dev/null; '
+        'exit "$status"'
+    )
+
+
+class _RemoteProcess(asyncssh.SSHClientProcess[bytes]):
+    """An asyncssh process that also signals when the remote command has exited.
+
+    ``wait`` would wait until the channel closes, which a process that left the group
+    can delay as long as it keeps the output open.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.exited = asyncio.Event()
+
+    def exit_status_received(self, status: int) -> None:
+        """The command exited."""
+        self.exited.set()
+
+    def exit_signal_received(self, signal: str, core_dumped: bool, msg: str, lang: str) -> None:
+        """The command was killed by a signal."""
+        self.exited.set()
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        """The channel closed; no exit status will follow."""
+        super().connection_lost(exc)
+        self.exited.set()
+
+
+class _GroupMarker:
+    """Passes stdout lines on, except the first one reporting the remote process group."""
+
+    def __init__(self, marker: str, on_line: LineCallback) -> None:
+        self._prefix = f"{marker} "
+        self._on_line = on_line
+        self.pgid: int | None = None
+
+    async def __call__(self, stream: Stream, text: str) -> None:
+        if self.pgid is None and text.startswith(self._prefix):
+            value = text.removeprefix(self._prefix)
+            # Group 1 would be "every process of the user": never accept it.
+            if _PGID_RE.fullmatch(value) and int(value) > 1:
+                self.pgid = int(value)
+                return
+        await self._on_line(stream, text)
+
+
+class SshExecutor:
+    """Runs host scripts on one configured host over SSH.
+
+    ``kill_grace``, ``cancel_grace`` and ``drain_timeout`` mean the same as for
+    :class:`~marten.runner.local.LocalExecutor`; tests shorten them.
+    """
+
+    def __init__(
+        self,
+        host: HostConfig,
+        *,
+        kill_grace: float = KILL_GRACE,
+        cancel_grace: float = CANCEL_GRACE,
+        drain_timeout: float = DRAIN_TIMEOUT,
+        connect_timeout: float = CONNECT_TIMEOUT,
+        max_line_bytes: int = MAX_LINE_BYTES,
+    ) -> None:
+        self._host = host
+        self._kill_grace = kill_grace
+        self._cancel_grace = cancel_grace
+        self._drain_timeout = drain_timeout
+        self._connect_timeout = connect_timeout
+        self._max_line_bytes = max_line_bytes
+
+    @property
+    def _where(self) -> str:
+        host = self._host
+        return f"host {host.name!r} ({host.address}:{host.port})"
+
+    async def run(self, request: ExecutionRequest, on_line: LineCallback) -> ExecutionResult:
+        """Run ``run.command`` on the host, stream its output and return how it ended.
+
+        Raises :class:`RunStartError` if the host cannot be reached, its key is not the
+        pinned one, it rejects Marten's key or the command cannot be started.
+        """
+        marker = f"{GROUP_MARKER}{uuid.uuid4().hex}"
+        environment = remote_environment(request.environment)
+        command = build_remote_command(request.command, environment, marker)
+        connection = await self._connect()
+        try:
+            process = await self._start(connection, command)
+            try:
+                return await self._follow(connection, process, marker, request.timeout, on_line)
+            except asyncssh.Error as exc:
+                await on_line("stderr", f"marten: lost the connection to {self._where}: {exc}")
+                return ExecutionResult(exit_code=SSH_ERROR_EXIT_CODE)
+            finally:
+                process.close()
+        finally:
+            connection.close()
+            await connection.wait_closed()
+
+    def _load_identity(self) -> tuple[asyncssh.SSHKey, asyncssh.SSHKnownHosts]:
+        """Marten's client key and the pinned host keys, read at every run."""
+        host = self._host
+        try:
+            client_key = asyncssh.import_private_key(host.key_path.read_bytes())
+        except OSError as exc:
+            msg = f"cannot read the SSH client key of {self._where}: {exc.strerror}"
+            raise RunStartError(msg) from None
+        except ValueError:
+            msg = f"the SSH client key of {self._where} is not an unencrypted private key"
+            raise RunStartError(msg) from None
+        try:
+            known_hosts = asyncssh.import_known_hosts(host.known_hosts_path.read_text())
+        except OSError as exc:
+            msg = f"cannot read the known_hosts file of {self._where}: {exc.strerror}"
+            raise RunStartError(msg) from None
+        except ValueError:
+            msg = f"the known_hosts file of {self._where} is not valid"
+            raise RunStartError(msg) from None
+        return client_key, known_hosts
+
+    async def _connect(self) -> asyncssh.SSHClientConnection:
+        """Open an authenticated connection; raises :class:`RunStartError` on failure."""
+        client_key, known_hosts = await asyncio.to_thread(self._load_identity)
+        host = self._host
+        try:
+            return await asyncssh.connect(
+                host.address,
+                host.port,
+                username=host.user if host.user is not None else (),
+                known_hosts=known_hosts,
+                client_keys=[client_key],
+                config=None,
+                agent_path=None,
+                password_auth=False,
+                kbdint_auth=False,
+                gss_auth=False,
+                gss_kex=False,
+                host_based_auth=False,
+                connect_timeout=self._connect_timeout,
+                keepalive_interval=KEEPALIVE_INTERVAL,
+            )
+        except asyncssh.HostKeyNotVerifiable:
+            msg = (
+                f"the host key of {self._where} is not in its known_hosts file or has "
+                "changed; the connection was refused"
+            )
+        except asyncssh.PermissionDenied:
+            msg = f"{self._where} did not accept Marten's SSH key"
+        except asyncssh.Error as exc:
+            msg = f"SSH connection to {self._where} failed: {exc.reason}"
+        except TimeoutError:
+            msg = f"connecting to {self._where} timed out"
+        except ValueError:
+            # asyncssh needs the app's own user name even when SSH_USER is set; a container
+            # started with a user id that has no passwd entry and no USER variable has none.
+            msg = f"cannot connect to {self._where}: the app's user name is unknown (set USER)"
+        except OSError as exc:
+            msg = f"cannot connect to {self._where}: {exc.strerror or exc}"
+        raise RunStartError(msg) from None
+
+    async def _start(
+        self, connection: asyncssh.SSHClientConnection, command: str
+    ) -> _RemoteProcess:
+        """Start ``command`` on a new channel without a terminal and with empty stdin."""
+        try:
+            _, session = await connection.create_session(_RemoteProcess, command, encoding=None)
+            process = cast(_RemoteProcess, session)
+            await process.redirect(stdin=asyncssh.DEVNULL)
+        except asyncssh.Error as exc:
+            msg = f"cannot start the command on {self._where}: {exc.reason}"
+            raise RunStartError(msg) from None
+        return process
+
+    async def _follow(
+        self,
+        connection: asyncssh.SSHClientConnection,
+        process: _RemoteProcess,
+        marker: str,
+        seconds: float,
+        on_line: LineCallback,
+    ) -> ExecutionResult:
+        """Stream the output, enforce the timeout and return how the command ended."""
+        group = _GroupMarker(marker, on_line)
+        limit = self._max_line_bytes
+        readers = asyncio.gather(
+            read_lines(process.stdout, "stdout", group, max_line_bytes=limit),
+            read_lines(process.stderr, "stderr", on_line, max_line_bytes=limit),
+        )
+        try:
+            try:
+                timeout_exit_code = await self._wait(connection, process, group, readers, seconds)
+                await self._drain(readers)
+            except BaseException:
+                readers.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await readers
+                raise
+        except BaseException:
+            # Cancelled (shutdown), connection lost or an output callback failed.
+            await self._terminate(connection, process, group.pgid, self._cancel_grace)
+            raise
+        if timeout_exit_code is not None:
+            return ExecutionResult(exit_code=timeout_exit_code, timed_out=True)
+        exit_code = process.returncode
+        if exit_code is None:
+            await on_line(
+                "stderr",
+                f"marten: the connection to {self._where} closed before the command exited",
+            )
+            exit_code = SSH_ERROR_EXIT_CODE
+        return ExecutionResult(exit_code=exit_code)
+
+    async def _wait(
+        self,
+        connection: asyncssh.SSHClientConnection,
+        process: _RemoteProcess,
+        group: _GroupMarker,
+        readers: _Readers,
+        seconds: float,
+    ) -> int | None:
+        """Wait for the command to exit; on timeout terminate it and return its exit code.
+
+        A failing output reader raises its error at once instead of after the exit.
+        """
+        exited = asyncio.create_task(process.exited.wait())
+        watched: set[asyncio.Future[Any]] = {exited, readers}
+        try:
+            async with asyncio.timeout(seconds):
+                while not exited.done():
+                    done, _ = await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
+                    if readers in done:
+                        readers.result()  # raises the error of a failed reader
+                        watched.discard(readers)
+        except TimeoutError:
+            return await self._terminate(connection, process, group.pgid, self._kill_grace)
+        finally:
+            exited.cancel()
+        return None
+
+    async def _terminate(
+        self,
+        connection: asyncssh.SSHClientConnection,
+        process: _RemoteProcess,
+        pgid: int | None,
+        grace: float,
+    ) -> int:
+        """SIGTERM the remote group, SIGKILL it after ``grace`` seconds; return the exit code.
+
+        The exit code is the negative number of the signal that ended the command, as for
+        local runs, or 255 if the group was never reported and only the channel was closed.
+        """
+        if process.exited.is_set():
+            return -signal.SIGTERM
+        if pgid is None:
+            logger.warning(
+                "The remote process group of a run on host %r is not known; closing the "
+                "channel without signalling the command",
+                self._host.name,
+            )
+            process.close()
+            return SSH_ERROR_EXIT_CODE
+        await self._signal(connection, pgid, signal.SIGTERM)
+        if await self._exits_within(process, grace):
+            return -signal.SIGTERM
+        await self._signal(connection, pgid, signal.SIGKILL)
+        if not await self._exits_within(process, self._drain_timeout):
+            process.close()
+        return -signal.SIGKILL
+
+    async def _signal(
+        self, connection: asyncssh.SSHClientConnection, pgid: int, signum: signal.Signals
+    ) -> None:
+        """Send ``signum`` to the remote process group over a new channel."""
+        name = signum.name.removeprefix("SIG")
+        try:
+            await asyncio.wait_for(
+                connection.run(f"kill -s {name} -- -{pgid}", stdin=asyncssh.DEVNULL),
+                SIGNAL_TIMEOUT,
+            )
+        except (asyncssh.Error, OSError):
+            logger.warning(
+                "Could not send SIG%s to a run's processes on host %r", name, self._host.name
+            )
+
+    @staticmethod
+    async def _exits_within(process: _RemoteProcess, seconds: float) -> bool:
+        """Whether the remote command exits within ``seconds``."""
+        try:
+            await asyncio.wait_for(process.exited.wait(), seconds)
+        except TimeoutError:
+            return False
+        return True
+
+    async def _drain(self, readers: _Readers) -> None:
+        """Finish reading output; give up if it stays open after the command exited."""
+        try:
+            await asyncio.wait_for(readers, self._drain_timeout)
+        except TimeoutError:
+            logger.warning(
+                "Output still open %.0f s after the run on host %r ended (a process left "
+                "the run's process group); the rest of its output is not read",
+                self._drain_timeout,
+                self._host.name,
+            )

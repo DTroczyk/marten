@@ -40,10 +40,12 @@ from marten.masking import MIN_SECRET_LENGTH, Masker
 from marten.runner.environment import RunContext, build_environment, check_secret_names
 from marten.runner.errors import RunStartError
 from marten.runner.executor import ExecutionRequest, ExecutionResult, Executor
+from marten.runner.hosts import hosts_from_settings
 from marten.runner.local import LocalExecutor
 from marten.runner.output import OutputBroker, Stream, split_line
 from marten.runner.params import ParamValue, resolve_params
 from marten.runner.secrets import SecretProvider
+from marten.runner.ssh import SshExecutor
 
 CANNOT_START_EXIT_CODE = 127
 """Exit code recorded when the process cannot be started (the shell's "not found")."""
@@ -94,7 +96,8 @@ class RunService:
 
     Call :meth:`start` once the database is ready and :meth:`aclose` at shutdown, which
     terminates running processes and marks their runs ``interrupted``. ``executors`` maps
-    a ``run.target`` to the executor that runs it; only ``local`` exists for now.
+    a ``run.target`` to the executor that runs it; by default ``local`` and every configured
+    host (:func:`default_executors`).
     """
 
     def __init__(
@@ -114,7 +117,7 @@ class RunService:
         self._events = events
         self._secrets = secrets
         self._inherited_environment = dict(inherited_environment)
-        self._executors = dict(executors) if executors is not None else default_executors()
+        self._executors = dict(executors) if executors is not None else default_executors(settings)
         self._runs: dict[int, _ActiveRun] = {}
         # Per script with an unfinished run: done when the script's latest run has ended.
         self._last_run_ended: dict[str, asyncio.Future[None]] = {}
@@ -464,6 +467,9 @@ class RunService:
         return bool(cast(CursorResult[Any], result).rowcount)
 
 
-def default_executors() -> dict[str, Executor]:
-    """The executors available without configuration: ``local``."""
-    return {LOCAL_TARGET: LocalExecutor()}
+def default_executors(settings: Settings) -> dict[str, Executor]:
+    """``local`` and an :class:`SshExecutor` for every configured host, by target name."""
+    executors: dict[str, Executor] = {LOCAL_TARGET: LocalExecutor()}
+    for name, host in hosts_from_settings(settings).items():
+        executors[name] = SshExecutor(host)
+    return executors
