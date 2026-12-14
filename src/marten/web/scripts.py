@@ -4,7 +4,6 @@ Both pages poll a fragment of themselves with htmx, so run statuses stay current
 reloading the page. Fragments live under ``/partials`` so they cannot clash with script ids.
 """
 
-import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,6 +22,7 @@ from marten.runner.errors import RunStartError
 from marten.runner.params import MAX_VALUE_BYTES, InvalidParamsError, parse_form_params
 from marten.runner.service import RunService
 from marten.scheduler.service import ScheduleError, ScheduleErrorKind, Scheduler
+from marten.web.ids import parse_database_id
 from marten.web.one_time_form import (
     DATE_FIELD,
     MAX_YEARS_AHEAD,
@@ -31,6 +31,7 @@ from marten.web.one_time_form import (
     ScheduleForm,
     WhenErrorCode,
     parse_run_at,
+    pending_run,
     skipped_run,
     submitted_text,
 )
@@ -47,9 +48,6 @@ from marten.web.urls import url_path
 RECENT_RUNS_PER_SCRIPT = 20
 """Runs listed on the script detail page."""
 
-MAX_DATABASE_ID = 2**63 - 1
-"""Largest id a database integer column holds."""
-_DATABASE_ID = re.compile(r"[0-9]{1,19}")
 
 router = APIRouter()
 
@@ -125,15 +123,27 @@ async def _runs_context(
         "runs": await recent_runs(session, script_id=script_id, limit=RECENT_RUNS_PER_SCRIPT),
         "show_script": False,
         "poll_url": url_path(request, "script_runs_fragment", script_id=script_id),
+        "older_url": None,
+        "newest_url": None,
+        "filtered": False,
     }
 
 
 async def _one_time_context(request: Request, entry: ScriptEntry) -> dict[str, object]:
-    """The pending and the latest skipped one-time runs of a script."""
+    """The pending and the latest skipped one-time runs of a script.
+
+    Parameter values of pending runs are masked with the script's current secret values,
+    which are read only when a pending run has parameters.
+    """
     scheduler = _scheduler(request)
     skipped = await scheduler.skipped_one_time_runs(entry.id, SKIPPED_RUNS_SHOWN)
+    pending = await scheduler.pending_one_time_runs(entry.id)
+    masker = None
+    if any(row.params for row in pending):
+        runs: RunService = request.app.state.runs
+        masker = await runs.display_masker(entry.id)
     return {
-        "pending_runs": await scheduler.pending_one_time_runs(entry.id),
+        "pending_runs": [pending_run(row, masker) for row in pending],
         "skipped_runs": [skipped_run(row) for row in skipped],
     }
 
@@ -280,14 +290,6 @@ async def schedule_one_time_run(request: Request, script_id: str, session: DbSes
     return await _detail_page(request, session, entry, schedule=result, status_code=422)
 
 
-def _database_id(text: str) -> int | None:
-    """``text`` as a positive 64-bit id, or ``None`` if it cannot be one."""
-    if not _DATABASE_ID.fullmatch(text):
-        return None
-    value = int(text)
-    return value if 1 <= value <= MAX_DATABASE_ID else None
-
-
 @router.post(
     "/scripts/{script_id}/one-time-runs/{scheduled_run_id}/cancel", name="one_time_run_cancel"
 )
@@ -303,7 +305,7 @@ async def cancel_one_time_run(
     entry = _registry(request).get(script_id)
     if entry is None:
         return render(request, "not_found.html", status_code=404)
-    run_id = _database_id(scheduled_run_id)
+    run_id = parse_database_id(scheduled_run_id)
     if run_id is not None and await _scheduler(request).cancel_one_time_run(script_id, run_id):
         detail = url_path(request, "script_detail", script_id=script_id)
         return RedirectResponse(detail, status_code=303)

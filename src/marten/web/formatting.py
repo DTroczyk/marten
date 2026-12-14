@@ -2,8 +2,7 @@
 
 The functions take a Babel locale and the configured time zone explicitly; templates get them
 as filters bound to the request's localization: ``{{ run.started_at | datetime }}``,
-``| date``, ``| time``, ``| duration`` (from milliseconds) and ``| number``; ``| param`` shows a
-parameter value as the script gets it (booleans as ``true``/``false``).
+``| date``, ``| time``, ``| duration`` (from milliseconds) and ``| number``.
 """
 
 from datetime import datetime, tzinfo
@@ -13,7 +12,6 @@ from typing import Literal
 import jinja2
 from babel import Locale, dates, lists, numbers, units
 
-from marten.runner.params import format_param
 from marten.web.i18n import context_localization
 
 type Width = Literal["short", "medium", "long", "full"]
@@ -115,11 +113,9 @@ def _duration_filter(
 
 
 def install_formatting(env: jinja2.Environment) -> None:
-    """Register the ``datetime``, ``date``, ``time``, ``number``, ``duration`` and ``param``
-    filters."""
+    """Register the ``datetime``, ``date``, ``time``, ``number`` and ``duration`` filters."""
     env.filters["datetime"] = _datetime_filter
     env.filters["date"] = _date_filter
     env.filters["time"] = _time_filter
     env.filters["number"] = _number_filter
     env.filters["duration"] = _duration_filter
-    env.filters["param"] = format_param

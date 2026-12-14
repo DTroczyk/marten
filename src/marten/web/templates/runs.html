@@ -1,6 +1,34 @@
 {% extends "base.html" %}
 {% block title %}{{ _("Runs") }} · Marten{% endblock %}
 {% block content %}
+{% from "_labels.html" import run_status with context %}
 <h1>{{ _("Runs") }}</h1>
+<form method="get" action="{{ url_path('run_list') }}" class="run-filters" role="search"
+      aria-label="{{ _('Filter runs') }}">
+  <div class="grid">
+    <label for="filter-script">
+      {{ _("Script") }}
+      <select id="filter-script" name="script">
+        <option value="">{{ _("All scripts") }}</option>
+        {% for script in scripts %}
+        <option value="{{ script }}"{% if script == filters.script %} selected{% endif %}>{{ script }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label for="filter-status">
+      {{ _("Status") }}
+      <select id="filter-status" name="status">
+        <option value="">{{ _("All statuses") }}</option>
+        {% for status in statuses %}
+        <option value="{{ status.value }}"{% if status == filters.status %} selected{% endif %}>{{ run_status(status) }}</option>
+        {% endfor %}
+      </select>
+    </label>
+  </div>
+  <button type="submit">{{ _("Filter") }}</button>
+  {% if filters.active %}
+  <a href="{{ url_path('run_list') }}">{{ _("Clear filters") }}</a>
+  {% endif %}
+</form>
 {% include "_runs.html" %}
 {% endblock %}

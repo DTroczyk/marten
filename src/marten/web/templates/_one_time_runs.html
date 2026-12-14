@@ -34,8 +34,10 @@
   {% for run in pending_runs %}
   <li>
     {{ timestamp(run.run_at) }}
-    {% if run.params %}
-    <small>{% for name, value in run.params | dictsort %}<code>{{ name }}={{ value | param | truncate(40) }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</small>
+    {% if run.params is none %}
+    <small>{{ _("The parameter values are hidden because the script's secrets cannot be read to mask them.") }}</small>
+    {% elif run.params %}
+    <small>{% for param in run.params %}<code>{{ param.name }}={{ param.text | truncate(40) }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</small>
     {% endif %}
     <form method="post" action="{{ url_path('one_time_run_cancel', script_id=entry.id, scheduled_run_id=run.id) }}" class="inline-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

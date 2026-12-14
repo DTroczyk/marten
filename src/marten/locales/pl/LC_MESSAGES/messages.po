@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 15:56+0000\n"
+"POT-Creation-Date: 2026-12-14 16:17+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -175,6 +175,15 @@ msgstr ""
 "zostało pominięte albo anulowane."
 
 #: src/marten/web/templates/_one_time_runs.html
+#: src/marten/web/templates/run.html
+msgid ""
+"The parameter values are hidden because the script's secrets cannot be "
+"read to mask them."
+msgstr ""
+"Wartości parametrów są ukryte, bo nie można odczytać sekretów skryptu, "
+"aby je zamaskować."
+
+#: src/marten/web/templates/_one_time_runs.html
 msgid "Cancel"
 msgstr "Anuluj"
 
@@ -237,6 +246,7 @@ msgstr ""
 "spróbuj ponownie."
 
 #: src/marten/web/templates/_param_fields.html
+#: src/marten/web/templates/run.html
 #, python-format
 msgid "The values are too long together: at most %(size)s KiB."
 msgstr "Wartości są razem za długie: najwyżej %(size)s KiB."
@@ -261,11 +271,12 @@ msgstr "Uruchom teraz"
 msgid "Run"
 msgstr "Uruchomienie"
 
-#: src/marten/web/templates/_runs.html
+#: src/marten/web/templates/_runs.html src/marten/web/templates/runs.html
 msgid "Script"
 msgstr "Skrypt"
 
 #: src/marten/web/templates/_runs.html src/marten/web/templates/run.html
+#: src/marten/web/templates/runs.html
 msgid "Status"
 msgstr "Status"
 
@@ -282,15 +293,31 @@ msgid "Duration"
 msgstr "Czas trwania"
 
 #: src/marten/web/templates/_runs.html
+msgid "No runs match these filters."
+msgstr "Brak uruchomień spełniających filtry."
+
+#: src/marten/web/templates/_runs.html
 msgid "No runs yet."
 msgstr "Brak uruchomień."
+
+#: src/marten/web/templates/_runs.html
+msgid "Pages of runs"
+msgstr "Strony uruchomień"
+
+#: src/marten/web/templates/_runs.html
+msgid "Newest runs"
+msgstr "Najnowsze uruchomienia"
+
+#: src/marten/web/templates/_runs.html
+msgid "Older runs"
+msgstr "Starsze uruchomienia"
 
 #: src/marten/web/templates/_script_list.html
 #: src/marten/web/templates/script.html
 msgid "Invalid manifest"
 msgstr "Nieprawidłowy manifest"
 
-#: src/marten/web/templates/_script_list.html
+#: src/marten/web/templates/_script_list.html src/marten/web/templates/run.html
 #: src/marten/web/templates/script.html
 msgid "Target"
 msgstr "Cel"
@@ -383,6 +410,51 @@ msgid "Exit code"
 msgstr "Kod wyjścia"
 
 #: src/marten/web/templates/run.html
+msgid "Parameters"
+msgstr "Parametry"
+
+#: src/marten/web/templates/run.html
+msgid "(empty)"
+msgstr "(pusta)"
+
+#: src/marten/web/templates/run.html
+msgid "This run has no parameters."
+msgstr "To uruchomienie nie ma parametrów."
+
+#: src/marten/web/templates/run.html
+msgid "The run was not started: this stored value no longer fits the script."
+msgid_plural "The run was not started: these stored values no longer fit the script."
+msgstr[0] "Nie uruchomiono: ta zapisana wartość nie pasuje już do skryptu."
+msgstr[1] "Nie uruchomiono: te zapisane wartości nie pasują już do skryptu."
+msgstr[2] "Nie uruchomiono: te zapisane wartości nie pasują już do skryptu."
+
+#: src/marten/web/templates/run.html
+msgid "the script has no such parameter any more."
+msgstr "skrypt nie ma już takiego parametru."
+
+#: src/marten/web/templates/run.html
+msgid "Start a run with new values"
+msgstr "Uruchom z nowymi wartościami"
+
+#: src/marten/web/templates/run.html
+msgid "Run again with the same parameters"
+msgstr "Uruchom ponownie z tymi samymi parametrami"
+
+#: src/marten/web/templates/run.html
+msgid "This run cannot be repeated until the script's script.yaml is fixed."
+msgstr ""
+"Nie można powtórzyć tego uruchomienia, dopóki script.yaml skryptu nie "
+"zostanie poprawiony."
+
+#: src/marten/web/templates/run.html
+msgid "Show the problems"
+msgstr "Pokaż problemy"
+
+#: src/marten/web/templates/run.html
+msgid "This run cannot be repeated because the script no longer exists."
+msgstr "Nie można powtórzyć tego uruchomienia, bo skrypt już nie istnieje."
+
+#: src/marten/web/templates/run.html
 msgid "Log"
 msgstr "Log"
 
@@ -407,6 +479,26 @@ msgstr "To uruchomienie pominięto, bo skrypt już działał."
 #: src/marten/web/templates/run.html
 msgid "No output."
 msgstr "Brak wyjścia."
+
+#: src/marten/web/templates/runs.html
+msgid "Filter runs"
+msgstr "Filtrowanie uruchomień"
+
+#: src/marten/web/templates/runs.html
+msgid "All scripts"
+msgstr "Wszystkie skrypty"
+
+#: src/marten/web/templates/runs.html
+msgid "All statuses"
+msgstr "Wszystkie statusy"
+
+#: src/marten/web/templates/runs.html
+msgid "Filter"
+msgstr "Filtruj"
+
+#: src/marten/web/templates/runs.html
+msgid "Clear filters"
+msgstr "Wyczyść filtry"
 
 #: src/marten/web/templates/script.html
 #, python-format

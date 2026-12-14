@@ -15,8 +15,10 @@ from typing import Final
 from starlette.datastructures import FormData
 
 from marten.db.models import ScheduledRun
+from marten.masking import Masker
 from marten.scheduler.service import INTERNAL_ERROR_REASON, LATE_REASON, MISSED_REASON
 from marten.web.run_form import FormField, FormProblem
+from marten.web.run_history import ShownParam, shown_params
 
 DATE_FIELD = "run_date"
 """Form field of the date, ``YYYY-MM-DD`` as sent by ``<input type="date">``."""
@@ -103,6 +105,29 @@ def skipped_run(row: ScheduledRun) -> SkippedRun:
     if kind is None:
         return SkippedRun(row.run_at, "other", text)
     return SkippedRun(row.run_at, kind)
+
+
+@dataclass(frozen=True)
+class PendingRun:
+    """A pending one-time run as listed: its id, when it is due and its parameters by name,
+    with secret values masked (``None``: hidden, as the secrets cannot be masked)."""
+
+    id: int
+    run_at: datetime
+    params: list[ShownParam] | None
+
+
+def pending_run(row: ScheduledRun, masker: Masker | None) -> PendingRun:
+    """Describe a pending one-time run for the template, masking its parameter values.
+
+    The values are hidden when there are some and ``masker`` is ``None``.
+    """
+    if not row.params:
+        return PendingRun(row.id, row.run_at, [])
+    if masker is None:
+        return PendingRun(row.id, row.run_at, None)
+    params = dict(sorted(row.params.items()))
+    return PendingRun(row.id, row.run_at, shown_params(params, masker))
 
 
 def submitted_text(form: FormData, name: str) -> str:

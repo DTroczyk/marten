@@ -152,3 +152,17 @@
   padding: 0.125rem 0.75rem;
   font-size: 0.875rem;
 }
+
+/* Run parameters: long and multi-line values wrap instead of widening the page. */
+.params .param-value {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.run-filters .grid {
+  margin-bottom: 0;
+}
+
+.rerun-form button {
+  width: auto;
+}

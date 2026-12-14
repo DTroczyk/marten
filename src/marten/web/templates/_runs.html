@@ -1,4 +1,5 @@
-{#- Recent runs, polled for changes; context: runs, show_script, poll_url -#}
+{#- Runs, polled for changes; context: runs, show_script, poll_url, older_url and newest_url
+    (links to other pages or none), filtered (whether the runs are filtered or paged) -#}
 {% from "_labels.html" import run_status, run_trigger, timestamp with context %}
 <div class="runs" hx-get="{{ poll_url }}" hx-trigger="every 15s" hx-swap="outerHTML">
   {% if runs %}
@@ -30,7 +31,17 @@
       </tbody>
     </table>
   </div>
+  {% elif filtered %}
+  <p>{{ _("No runs match these filters.") }}</p>
   {% else %}
   <p>{{ _("No runs yet.") }}</p>
+  {% endif %}
+  {% if newest_url or older_url %}
+  <nav class="pages" aria-label="{{ _('Pages of runs') }}">
+    <ul>
+      {% if newest_url %}<li><a href="{{ newest_url }}">{{ _("Newest runs") }}</a></li>{% endif %}
+      {% if older_url %}<li><a href="{{ older_url }}">{{ _("Older runs") }}</a></li>{% endif %}
+    </ul>
+  </nav>
   {% endif %}
 </div>

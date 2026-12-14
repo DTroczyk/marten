@@ -23,7 +23,7 @@ from typing import Any, cast
 from sqlalchemy import CursorResult, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from marten.config import Settings
+from marten.config import Settings, secret_setting_values
 from marten.db.models import UNFINISHED_STATUSES, Run, RunStatus, RunTrigger
 from marten.db.types import utcnow
 from marten.events.dispatcher import EventDispatcher
@@ -55,7 +55,7 @@ from marten.runner.hosts import hosts_from_settings
 from marten.runner.local import LocalExecutor
 from marten.runner.output import OutputBroker, Stream, split_line
 from marten.runner.params import ParamValue, resolve_params
-from marten.runner.secrets import SecretProvider
+from marten.runner.secrets import MissingSecretsError, SecretProvider
 from marten.runner.ssh import SshExecutor
 
 CANNOT_START_EXIT_CODE = 127
@@ -180,6 +180,31 @@ class RunService:
         active = self._runs.get(run_id)
         if active is not None and active.task is not None:
             await asyncio.wait({active.task})
+
+    async def display_masker(self, script_id: str) -> Masker | None:
+        """A masker for the current secret values of a script, to show stored run data.
+
+        The app's own secret settings are masked too, as in events. Secrets missing from the
+        provider have no value to leak and are left out. Returns ``None`` when the values
+        cannot all be masked: the script is unknown or its manifest invalid (its secrets are
+        not known), the provider fails, or a secret is too short to be masked. Callers then
+        hide what they would have shown.
+        """
+        entry = self._registry.get(script_id)
+        if entry is None or entry.manifest is None:
+            return None
+        names = list(entry.manifest.secrets)
+        try:
+            try:
+                secrets = await self._secrets.get(names)
+            except MissingSecretsError as exc:
+                available = [name for name in names if name not in exc.names]
+                secrets = await self._secrets.get(available)
+        except RunStartError:
+            return None
+        if any(0 < len(value) < MIN_SECRET_LENGTH for value in secrets.values()):
+            return None
+        return Masker([*secrets.values(), *secret_setting_values(self._settings).values()])
 
     async def start_run(
         self, script_id: str, trigger: RunTrigger, params: Mapping[str, ParamValue]
