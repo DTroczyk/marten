@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 15:39+0000\n"
+"POT-Creation-Date: 2026-12-14 15:56+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -108,6 +108,14 @@ msgid "Enter a time, for example 14:30."
 msgstr "Podaj godzinę, na przykład 14:30."
 
 #: src/marten/web/templates/_labels.html
+#, python-format
+msgid "Enter a date within the next %(num)s year."
+msgid_plural "Enter a date within the next %(num)s years."
+msgstr[0] "Podaj datę nie późniejszą niż za %(num)s rok."
+msgstr[1] "Podaj datę nie późniejszą niż za %(num)s lata."
+msgstr[2] "Podaj datę nie późniejszą niż za %(num)s lat."
+
+#: src/marten/web/templates/_labels.html
 msgid "Choose a time in the future."
 msgstr "Wybierz czas w przyszłości."
 
@@ -122,6 +130,10 @@ msgstr "Harmonogram nie zdążył uruchomić skryptu na czas."
 #: src/marten/web/templates/_labels.html
 msgid "An internal error stopped the run; see the app log."
 msgstr "Uruchomienie przerwał błąd wewnętrzny; szczegóły w logu aplikacji."
+
+#: src/marten/web/templates/_labels.html
+msgid "No reason was recorded."
+msgstr "Nie zapisano powodu."
 
 #: src/marten/web/templates/_labels.html
 #: src/marten/web/templates/_param_fields.html

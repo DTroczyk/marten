@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 15:39+0000\n"
+"POT-Creation-Date: 2026-12-14 15:56+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -107,6 +107,13 @@ msgid "Enter a time, for example 14:30."
 msgstr ""
 
 #: src/marten/web/templates/_labels.html
+#, python-format
+msgid "Enter a date within the next %(num)s year."
+msgid_plural "Enter a date within the next %(num)s years."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/marten/web/templates/_labels.html
 msgid "Choose a time in the future."
 msgstr ""
 
@@ -120,6 +127,10 @@ msgstr ""
 
 #: src/marten/web/templates/_labels.html
 msgid "An internal error stopped the run; see the app log."
+msgstr ""
+
+#: src/marten/web/templates/_labels.html
+msgid "No reason was recorded."
 msgstr ""
 
 #: src/marten/web/templates/_labels.html

@@ -1,5 +1,6 @@
 {#- The one-time run form and the pending and skipped one-time runs of a script; context:
-    entry, schedule, pending_runs, skipped_runs, cancel_failed, timezone, max_value_kib -#}
+    entry, schedule, pending_runs, skipped_runs, cancel_failed, timezone, max_value_kib,
+    max_years_ahead -#}
 {% from "_param_fields.html" import param_fields, form_problems with context %}
 {% from "_labels.html" import timestamp, when_error, skip_reason with context %}
 {% if entry.manifest %}
@@ -12,12 +13,12 @@
   <label for="once-date">{{ _("Date") }}</label>
   <input type="date" id="once-date" name="run_date" required value="{{ schedule.date }}"{% if schedule.date_error %} aria-invalid="true" aria-describedby="once-date-error"{% endif %}>
   {% if schedule.date_error %}
-  <small id="once-date-error" class="error">{{ when_error(schedule.date_error) }}</small>
+  <small id="once-date-error" class="error">{{ when_error(schedule.date_error, max_years_ahead) }}</small>
   {% endif %}
   <label for="once-time">{{ _("Time") }}</label>
   <input type="time" id="once-time" name="run_time" required value="{{ schedule.time }}" aria-describedby="{% if schedule.time_error %}once-time-error {% endif %}once-time-help"{% if schedule.time_error %} aria-invalid="true"{% endif %}>
   {% if schedule.time_error %}
-  <small id="once-time-error" class="error">{{ when_error(schedule.time_error) }}</small>
+  <small id="once-time-error" class="error">{{ when_error(schedule.time_error, max_years_ahead) }}</small>
   {% endif %}
   <small id="once-time-help" class="help">{{ _("Time zone %(name)s.", name=timezone) }}</small>
   {{ param_fields(schedule.fields, "once-param-", max_value_kib) }}
@@ -34,7 +35,7 @@
   <li>
     {{ timestamp(run.run_at) }}
     {% if run.params %}
-    <small>{% for name, value in run.params | dictsort %}<code>{{ name }}={{ value | string | truncate(40) }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</small>
+    <small>{% for name, value in run.params | dictsort %}<code>{{ name }}={{ value | param | truncate(40) }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</small>
     {% endif %}
     <form method="post" action="{{ url_path('one_time_run_cancel', script_id=entry.id, scheduled_run_id=run.id) }}" class="inline-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

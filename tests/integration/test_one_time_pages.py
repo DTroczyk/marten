@@ -13,7 +13,7 @@ from sqlalchemy import select, update
 from marten.db.models import ScheduledRun, ScheduledRunStatus
 from marten.db.types import utcnow
 from marten.main import create_app
-from marten.scheduler.service import MISSED_REASON, Scheduler
+from marten.scheduler.service import MISSED_REASON, ScheduleError, ScheduleErrorKind, Scheduler
 from marten.web.i18n import LANGUAGE_COOKIE
 from tests.integration.test_auth import PASSWORD_HASH, csrf_token_in, running, sign_in
 from tests.integration.test_run_pages import PREFIX, Panel
@@ -82,7 +82,7 @@ async def schedule(panel: Panel, script_id: str, date: str, time: str, **params:
     return await panel.client.post(f"{PREFIX}/scripts/{script_id}/one-time-runs", data=data)
 
 
-async def cancel(panel: Panel, script_id: str, scheduled_run_id: int) -> Any:
+async def cancel(panel: Panel, script_id: str, scheduled_run_id: int | str) -> Any:
     token = csrf_token_in(await detail(panel, "plain"))
     url = f"{PREFIX}/scripts/{script_id}/one-time-runs/{scheduled_run_id}/cancel"
     return await panel.client.post(url, data={"csrf_token": token})
@@ -293,3 +293,69 @@ async def test_forms_require_authentication(pages_env: pytest.MonkeyPatch) -> No
         cancelled = await client.post(f"{PREFIX}/scripts/plain/one-time-runs/1/cancel")
     assert create.status_code == 401
     assert cancelled.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "scheduled_run_id", ["abc", "0", "9223372036854775808", "99999999999999999999999"]
+)
+async def test_impossible_ids_cannot_be_cancelled(panel: Panel, scheduled_run_id: str) -> None:
+    response = await cancel(panel, "plain", scheduled_run_id)
+    assert response.status_code == 409
+    assert response.headers["content-type"].startswith("text/html")
+    assert "The one-time run was not cancelled" in response.text
+
+
+async def test_date_out_of_range_is_explained(panel: Panel) -> None:
+    response = await schedule(panel, "plain", "0001-01-01", "00:00")
+    assert response.status_code == 422
+    assert "Enter a date within the next 100 years." in response.text
+    panel.client.cookies.set(LANGUAGE_COOKIE, "pl")
+    response = await schedule(panel, "plain", "9999-12-31", "23:00")
+    assert response.status_code == 422
+    assert "Podaj datę nie późniejszą niż za 100 lat." in response.text
+    assert await rows(panel) == []
+
+
+async def test_pending_parameters_are_shown_as_scripts_get_them(panel: Panel) -> None:
+    params = [{"name": "flag", "label": "Flag", "type": "checkbox"}]
+    write_script(panel.app.state.settings.scripts_dir, "flagged", {"params": params})
+    await panel.app.state.manifests.reload()
+    await scheduler_of(panel).create_one_time_run("flagged", tomorrow_at(9, 0), {"flag": True})
+    await scheduler_of(panel).create_one_time_run(
+        "params", tomorrow_at(9, 0), {"links": "<b>bold</b>"}
+    )
+    assert "<code>flag=true</code>" in await detail(panel, "flagged")
+    html = await detail(panel, "params")
+    assert "<code>links=&lt;b&gt;bold&lt;/b&gt;</code>" in html
+    assert "<b>bold</b>" not in html
+
+
+async def test_skipped_run_without_a_reason_says_so(panel: Panel) -> None:
+    async with panel.app.state.db_sessionmaker() as session:
+        session.add(
+            ScheduledRun(
+                script_id="plain",
+                run_at=datetime(2026, 1, 5, 9, 0, tzinfo=UTC),
+                status=ScheduledRunStatus.SKIPPED,
+            )
+        )
+        await session.commit()
+    html = await detail(panel, "plain")
+    assert "No reason was recorded." in html
+    assert "The run could not be started: <" not in html
+
+
+@pytest.mark.parametrize(
+    ("kind", "status"),
+    [(ScheduleErrorKind.UNKNOWN_SCRIPT, 404), (ScheduleErrorKind.INVALID_MANIFEST, 409)],
+)
+async def test_script_gone_or_broken_while_scheduling(
+    panel: Panel, monkeypatch: pytest.MonkeyPatch, kind: ScheduleErrorKind, status: int
+) -> None:
+    async def refuse(script_id: str, run_at: datetime, params: object) -> None:
+        raise ScheduleError(kind, script_id)
+
+    monkeypatch.setattr(scheduler_of(panel), "create_one_time_run", refuse)
+    response = await schedule(panel, "plain", tomorrow_at(9, 0).date().isoformat(), "09:00")
+    assert response.status_code == status
+    assert await rows(panel) == []

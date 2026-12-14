@@ -9,6 +9,8 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, tzinfo
 from enum import StrEnum
+from types import MappingProxyType
+from typing import Final
 
 from starlette.datastructures import FormData
 
@@ -24,6 +26,11 @@ TIME_FIELD = "run_time"
 MAX_WHEN_TEXT = 32
 """Longest date or time text shown again in the form; longer text is invalid anyway."""
 
+MIN_YEAR = 1970
+"""Earliest year accepted; earlier dates are in the past anyway."""
+MAX_YEARS_AHEAD = 100
+"""How many years ahead a run may be scheduled, so every stored time can be shown in any zone."""
+
 SKIPPED_RUNS_SHOWN = 5
 """Latest skipped one-time runs listed on the script detail page."""
 
@@ -37,6 +44,8 @@ class WhenErrorCode(StrEnum):
     REQUIRED = "required"
     INVALID_DATE = "invalid_date"
     INVALID_TIME = "invalid_time"
+    OUT_OF_RANGE = "out_of_range"
+    """The date is before :data:`MIN_YEAR` or more than :data:`MAX_YEARS_AHEAD` years ahead."""
     PAST = "past"
 
 
@@ -70,7 +79,8 @@ class RunAt:
 class SkippedRun:
     """A skipped one-time run as listed: when it was due and why it was skipped.
 
-    ``reason`` is ``missed``, ``late``, ``internal`` or ``other``; ``detail`` holds the
+    ``reason`` is ``missed``, ``late``, ``internal``, ``unknown`` (none recorded) or ``other``;
+    ``detail`` holds the
     stored English text for ``other`` (why the run service refused the run).
     """
 
@@ -79,12 +89,16 @@ class SkippedRun:
     detail: str = ""
 
 
-_KNOWN_REASONS = {MISSED_REASON: "missed", LATE_REASON: "late", INTERNAL_ERROR_REASON: "internal"}
+_KNOWN_REASONS: Final = MappingProxyType(
+    {MISSED_REASON: "missed", LATE_REASON: "late", INTERNAL_ERROR_REASON: "internal"}
+)
 
 
 def skipped_run(row: ScheduledRun) -> SkippedRun:
     """Describe a skipped one-time run for the template."""
     text = row.reason or ""
+    if not text:
+        return SkippedRun(row.run_at, "unknown")
     kind = _KNOWN_REASONS.get(text)
     if kind is None:
         return SkippedRun(row.run_at, "other", text)
@@ -97,15 +111,18 @@ def submitted_text(form: FormData, name: str) -> str:
     return value[:MAX_WHEN_TEXT] if isinstance(value, str) else ""
 
 
-def _parse_date(text: str) -> date | WhenErrorCode:
+def _parse_date(text: str, today: date) -> date | WhenErrorCode:
     if not text:
         return WhenErrorCode.REQUIRED
     if not _DATE.fullmatch(text):
         return WhenErrorCode.INVALID_DATE
     try:
-        return date.fromisoformat(text)
+        day = date.fromisoformat(text)
     except ValueError:
         return WhenErrorCode.INVALID_DATE
+    if not MIN_YEAR <= day.year <= today.year + MAX_YEARS_AHEAD:
+        return WhenErrorCode.OUT_OF_RANGE
+    return day
 
 
 def _parse_time(text: str) -> time | WhenErrorCode:
@@ -119,13 +136,16 @@ def _parse_time(text: str) -> time | WhenErrorCode:
         return WhenErrorCode.INVALID_TIME
 
 
-def parse_run_at(date_text: str, time_text: str, timezone: tzinfo) -> RunAt:
+def parse_run_at(date_text: str, time_text: str, timezone: tzinfo, today: date) -> RunAt:
     """The UTC instant of a date and time on the wall clock of ``timezone``.
+
+    Dates before :data:`MIN_YEAR` or more than :data:`MAX_YEARS_AHEAD` years after
+    ``today`` are out of range, so every accepted time can be shown in any time zone.
 
     A time skipped by a daylight saving change is moved forward by the gap and a repeated
     time means its first occurrence, as for cron (PEP 495, ``fold=0``).
     """
-    day = _parse_date(date_text)
+    day = _parse_date(date_text, today)
     clock = _parse_time(time_text)
     if isinstance(day, WhenErrorCode) or isinstance(clock, WhenErrorCode):
         return RunAt(
@@ -134,4 +154,7 @@ def parse_run_at(date_text: str, time_text: str, timezone: tzinfo) -> RunAt:
             clock if isinstance(clock, WhenErrorCode) else None,
         )
     local = datetime.combine(day, clock, tzinfo=timezone)
-    return RunAt(local.astimezone(UTC))
+    try:
+        return RunAt(local.astimezone(UTC))
+    except OverflowError:  # only at the ends of the datetime range
+        return RunAt(None, WhenErrorCode.INVALID_DATE)

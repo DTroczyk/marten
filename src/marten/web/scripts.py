@@ -4,6 +4,7 @@ Both pages poll a fragment of themselves with htmx, so run statuses stay current
 reloading the page. Fragments live under ``/partials`` so they cannot clash with script ids.
 """
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -16,6 +17,7 @@ from marten.config import Settings
 from marten.db.engine import DbSession
 from marten.db.models import Run, RunTrigger
 from marten.db.queries import latest_runs, recent_runs
+from marten.db.types import utcnow
 from marten.manifest import ManifestRegistry, ScriptEntry, ScriptManifest
 from marten.runner.errors import RunStartError
 from marten.runner.params import MAX_VALUE_BYTES, InvalidParamsError, parse_form_params
@@ -23,6 +25,7 @@ from marten.runner.service import RunService
 from marten.scheduler.service import ScheduleError, ScheduleErrorKind, Scheduler
 from marten.web.one_time_form import (
     DATE_FIELD,
+    MAX_YEARS_AHEAD,
     SKIPPED_RUNS_SHOWN,
     TIME_FIELD,
     ScheduleForm,
@@ -43,6 +46,10 @@ from marten.web.urls import url_path
 
 RECENT_RUNS_PER_SCRIPT = 20
 """Runs listed on the script detail page."""
+
+MAX_DATABASE_ID = 2**63 - 1
+"""Largest id a database integer column holds."""
+_DATABASE_ID = re.compile(r"[0-9]{1,19}")
 
 router = APIRouter()
 
@@ -161,6 +168,7 @@ async def _detail_page(
         "schedule": schedule if schedule is not None else ScheduleForm(fields=defaults),
         "cancel_failed": cancel_failed,
         "max_value_kib": MAX_VALUE_BYTES // 1024,
+        "max_years_ahead": MAX_YEARS_AHEAD,
         **await _one_time_context(request, entry),
         **await _runs_context(request, session, entry.id),
     }
@@ -224,7 +232,9 @@ async def _create_one_time_run(
     submitted = submitted_params(form)
     date_text = submitted_text(form, DATE_FIELD)
     time_text = submitted_text(form, TIME_FIELD)
-    run_at = parse_run_at(date_text, time_text, _settings(request).timezone)
+    timezone = _settings(request).timezone
+    today = utcnow().astimezone(timezone).date()
+    run_at = parse_run_at(date_text, time_text, timezone, today)
     time_error = run_at.time_error
     fields = form_fields(manifest, submitted)
     problems: list[FormProblem] = []
@@ -264,26 +274,37 @@ async def schedule_one_time_run(request: Request, script_id: str, session: DbSes
     if result is ScheduleErrorKind.UNKNOWN_SCRIPT:
         return render(request, "not_found.html", status_code=404)
     if isinstance(result, ScheduleErrorKind):
-        # The manifest became invalid while the form was checked.
+        # INVALID_MANIFEST: the manifest became invalid while the form was checked
+        # (NAIVE_TIME cannot happen: parsed times are always timezone-aware).
         return await _detail_page(request, session, entry, status_code=409)
     return await _detail_page(request, session, entry, schedule=result, status_code=422)
+
+
+def _database_id(text: str) -> int | None:
+    """``text`` as a positive 64-bit id, or ``None`` if it cannot be one."""
+    if not _DATABASE_ID.fullmatch(text):
+        return None
+    value = int(text)
+    return value if 1 <= value <= MAX_DATABASE_ID else None
 
 
 @router.post(
     "/scripts/{script_id}/one-time-runs/{scheduled_run_id}/cancel", name="one_time_run_cancel"
 )
 async def cancel_one_time_run(
-    request: Request, script_id: str, scheduled_run_id: int, session: DbSession
+    request: Request, script_id: str, scheduled_run_id: str, session: DbSession
 ) -> Response:
     """Cancel a pending one-time run of the script and go back to it (303).
 
-    A run that has already started, was cancelled or skipped, or belongs to another script
-    shows the page with a message (409).
+    A run that has already started, was cancelled or skipped, belongs to another script
+    or does not exist (including ids that are not database ids) shows the page with a
+    message (409).
     """
     entry = _registry(request).get(script_id)
     if entry is None:
         return render(request, "not_found.html", status_code=404)
-    if await _scheduler(request).cancel_one_time_run(script_id, scheduled_run_id):
+    run_id = _database_id(scheduled_run_id)
+    if run_id is not None and await _scheduler(request).cancel_one_time_run(script_id, run_id):
         detail = url_path(request, "script_detail", script_id=script_id)
         return RedirectResponse(detail, status_code=303)
     return await _detail_page(request, session, entry, cancel_failed=True, status_code=409)
