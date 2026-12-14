@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-11 13:55+0000\n"
+"POT-Creation-Date: 2026-12-14 09:32+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -47,5 +47,98 @@ msgstr ""
 
 #: src/marten/web/templates/login.html
 msgid "Password"
+msgstr ""
+
+#: src/marten/web/templates/not_found.html
+msgid "Not found"
+msgstr ""
+
+#: src/marten/web/templates/not_found.html
+msgid "This page does not exist or has been deleted."
+msgstr ""
+
+#: src/marten/web/templates/not_found.html
+msgid "Back to the start page"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+#, python-format
+msgid "Run %(id)s"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Queued"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Running"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Succeeded"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Failed"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Timed out"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Skipped"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Interrupted"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Manual"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Schedule"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "One-time"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Webhook"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Status"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Trigger"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Started"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Duration"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Exit code"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Log"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "This run was skipped because the script was already running."
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "No output."
 msgstr ""
 

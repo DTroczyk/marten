@@ -34,6 +34,10 @@ class RunStatus(StrEnum):
     INTERRUPTED = "interrupted"
 
 
+UNFINISHED_STATUSES = (RunStatus.RUNNING, RunStatus.QUEUED)
+"""Statuses of runs that have not ended."""
+
+
 class RunTrigger(StrEnum):
     """What started a run."""
 

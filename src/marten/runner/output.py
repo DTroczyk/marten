@@ -1,4 +1,4 @@
-"""Live output of a running run, fanned out to in-memory subscribers (later: SSE, M1-09).
+"""Live output of a running run, fanned out to in-memory subscribers (the live log view).
 
 Subscribers only see lines published after they subscribed; earlier lines come from the
 run's log file. Each subscriber has a bounded queue: a subscriber that falls behind is
@@ -57,6 +57,11 @@ class OutputBroker:
     def closed(self) -> bool:
         """Whether the run has ended."""
         return self._closed
+
+    @property
+    def subscriber_count(self) -> int:
+        """How many subscribers currently receive lines."""
+        return len(self._subscribers)
 
     def subscribe(self) -> Subscription:
         """A queue that receives every following line, then a :class:`StreamEnd`.

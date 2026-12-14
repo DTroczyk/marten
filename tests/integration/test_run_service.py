@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import re
 from collections import defaultdict
 from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
@@ -21,6 +22,8 @@ from marten.db.engine import create_engine, create_sessionmaker, database_url
 from marten.db.migrate import upgrade_database
 from marten.db.models import Run, RunStatus, RunTrigger
 from marten.events.model import Event, EventLevel, EventType
+from marten.logs.live import follow_log
+from marten.logs.paths import log_path, run_folder
 from marten.main import create_app
 from marten.manifest import ManifestRegistry
 from marten.masking import MASK
@@ -793,3 +796,119 @@ async def test_queued_run_masks_the_secret_rotated_while_it_waited(harness: Harn
     rendered = repr([event.properties for event in harness.events.events])
     for value in (SECRET, rotated):
         assert value not in rendered
+
+
+# --- log files and retention ---------------------------------------------------------------
+
+
+def log_lines(harness: Harness, script_id: str, run_id: int) -> list[str]:
+    path = log_path(harness.settings.data_dir, script_id, run_id)
+    return path.read_text().splitlines()
+
+
+async def test_every_output_line_is_written_to_the_log_file_masked(harness: Harness) -> None:
+    (harness.settings.config_dir / "secrets.env").write_text(f"TOKEN={SECRET}\n")
+    harness.add_script("leaky", 'echo "token=$TOKEN"\necho "$TOKEN" >&2\n', secrets=["TOKEN"])
+    await harness.registry.reload()
+    run = await harness.run("leaky")
+    path = log_path(harness.settings.data_dir, "leaky", run.id)
+    content = path.read_text()
+    assert SECRET not in content
+    assert "super-secret" not in content
+    lines = sorted(log_lines(harness, "leaky", run.id), key=lambda text: text[25:])
+    assert [text[24:] for text in lines] == [f" err | {MASK}", f" out | token={MASK}"]
+    for text in lines:
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z (out|err) \| .*", text)
+
+
+async def test_start_errors_are_written_to_the_log_file(harness: Harness) -> None:
+    harness.add_script("nostart", "true\n")
+    await harness.registry.reload()
+    harness.service = with_executor(harness, FailingExecutor(RunStartError("cannot start bash")))
+    run = await harness.run("nostart")
+    [text] = log_lines(harness, "nostart", run.id)
+    assert text.endswith(" err | marten: cannot start bash")
+
+
+async def test_run_without_output_gets_an_empty_log_file(harness: Harness) -> None:
+    harness.add_script("quiet", "true\n")
+    await harness.registry.reload()
+    run = await harness.run("quiet")
+    assert log_path(harness.settings.data_dir, "quiet", run.id).read_text() == ""
+
+
+async def test_live_log_follows_an_active_run_without_gaps_or_repeats(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("live", "true\n")
+    await harness.registry.reload()
+    run_id = await harness.service.start_run("live", RunTrigger.MANUAL, {})
+    await gated.wait_started(run_id)
+    live = harness.service.live_log(run_id)
+    assert live is not None
+    path = log_path(harness.settings.data_dir, "live", run_id)
+    stream = follow_log(path, live, heartbeat=5)
+    batch = await anext(stream)
+    assert isinstance(batch, tuple)
+    [first] = batch
+    assert first.endswith(f" out | run {run_id}")
+    gated.release[run_id].set()
+    rest = [item async for item in stream]
+    assert rest == [StreamEnd.CLOSED]
+    assert harness.service.live_log(run_id) is None
+    assert live.broker.subscriber_count == 0
+    assert log_lines(harness, "live", run_id) == [first]
+
+
+async def test_skipped_runs_get_no_log_file(harness: Harness, gated: GatedExecutor) -> None:
+    harness.add_script("solo", "true\n")
+    await harness.registry.reload()
+    first = await harness.service.start_run("solo", RunTrigger.MANUAL, {})
+    await gated.wait_started(first)
+    second = await harness.service.start_run("solo", RunTrigger.MANUAL, {})
+    assert harness.service.live_log(second) is None
+    assert not run_folder(harness.settings.data_dir, "solo", second).exists()
+    await finish(harness, gated, first)
+
+
+async def run_ids(harness: Harness) -> list[int]:
+    async with harness.sessionmaker() as session:
+        return sorted((await session.scalars(select(Run.id))).all())
+
+
+async def test_retention_after_each_run_keeps_the_newest_runs(harness: Harness) -> None:
+    harness.add_script("daily", 'echo $RUN_ID > "$RUN_OUTPUT_DIR/id"\n', keep_runs=2)
+    await harness.registry.reload()
+    runs = [await harness.run("daily") for _ in range(4)]
+    kept = [run.id for run in runs[-2:]]
+    assert await run_ids(harness) == kept
+    data_dir = harness.settings.data_dir
+    for run in runs[:2]:
+        assert not run_folder(data_dir, "daily", run.id).exists()
+    for run_id in kept:
+        assert (
+            run_folder(data_dir, "daily", run_id) / "output" / "id"
+        ).read_text() == f"{run_id}\n"
+        assert log_path(data_dir, "daily", run_id).is_file()
+
+
+async def test_skipped_runs_count_toward_retention_and_running_ones_stay(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("solo", "true\n", keep_runs=1)
+    await harness.registry.reload()
+    first = await harness.service.start_run("solo", RunTrigger.MANUAL, {})
+    await gated.wait_started(first)
+    skipped = [await harness.service.start_run("solo", RunTrigger.CRON, {}) for _ in range(3)]
+    # Only the newest skipped run is kept; the running one is never deleted.
+    assert await run_ids(harness) == [first, skipped[-1]]
+    # The run that has just ended is the newest; the skipped run goes.
+    await finish(harness, gated, first)
+    assert await run_ids(harness) == [first]
+
+
+async def test_default_keep_runs_comes_from_the_settings(harness: Harness) -> None:
+    harness.add_script("plain", "true\n")
+    await harness.registry.reload()
+    runs = [await harness.run("plain") for _ in range(harness.settings.keep_runs_default + 1)]
+    assert await run_ids(harness) == [run.id for run in runs[1:]]

@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ _("Not found") }} · Marten{% endblock %}
+{% block content %}
+<article class="narrow">
+  <h1>{{ _("Not found") }}</h1>
+  <p>{{ _("This page does not exist or has been deleted.") }}</p>
+  <a href="{{ url_path('home') }}">{{ _("Back to the start page") }}</a>
+</article>
+{% endblock %}

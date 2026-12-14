@@ -24,3 +24,32 @@
   padding: 0.25rem 0.75rem;
   font-size: inherit;
 }
+
+.run-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+}
+
+.run-facts dd {
+  margin: 0;
+}
+
+.status-failed,
+.status-timed_out,
+.status-interrupted {
+  color: var(--pico-del-color);
+}
+
+.status-succeeded {
+  color: var(--pico-ins-color);
+}
+
+.run-log {
+  max-height: 70vh;
+  overflow: auto;
+  padding: 0.75rem;
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
