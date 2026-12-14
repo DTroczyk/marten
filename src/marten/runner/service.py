@@ -182,10 +182,10 @@ class RunService:
         :class:`RunStartError` before anything is recorded when the script is unknown or
         invalid, its target is not supported, a parameter is wrong or a secret is missing.
         """
-        if self._closing:
-            msg = "the app is shutting down"
-            raise RunStartError(msg)
+        self._refuse_if_closing()
         prepared = await self._prepare(script_id, params)
+        # aclose() may have run while the request was checked.
+        self._refuse_if_closing()
         # Nothing awaits between this check and the reservation below, so two requests
         # cannot both find the script idle.
         previous = self._last_run_ended.get(script_id)
@@ -256,6 +256,12 @@ class RunService:
             run_skipped(script=script_id, run_id=run.id, trigger=trigger, target=run.target)
         )
         return run.id
+
+    def _refuse_if_closing(self) -> None:
+        """Raise :class:`RunStartError` once the shutdown has begun."""
+        if self._closing:
+            msg = "the app is shutting down"
+            raise RunStartError(msg)
 
     def _release(self, script_id: str, ended: asyncio.Future[None]) -> None:
         """Mark a run as ended, letting the script's next queued run start."""

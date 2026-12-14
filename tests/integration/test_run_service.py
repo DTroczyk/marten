@@ -5,9 +5,10 @@ import logging
 import os
 from collections import defaultdict
 from collections.abc import AsyncIterator, Collection
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -108,8 +109,10 @@ async def harness(settings: Settings) -> AsyncIterator[Harness]:
         executors={"local": LocalExecutor(kill_grace=0.5, cancel_grace=0.5, drain_timeout=2)},
     )
     await service.start()
-    yield Harness(service, events, sessionmaker, registry, settings, settings.scripts_dir)
-    await service.aclose()
+    harness = Harness(service, events, sessionmaker, registry, settings, settings.scripts_dir)
+    yield harness
+    # Tests may replace the service, e.g. with the gated fixture; close the current one.
+    await harness.service.aclose()
     await engine.dispose()
 
 
@@ -412,7 +415,7 @@ class BlockingSecrets:
         return {}
 
 
-async def test_run_requested_during_shutdown_is_interrupted(harness: Harness) -> None:
+async def test_run_requested_during_shutdown_is_refused(harness: Harness) -> None:
     harness.add_script("late", "echo should not run\n")
     await harness.registry.reload()
     secrets = BlockingSecrets()
@@ -428,6 +431,45 @@ async def test_run_requested_during_shutdown_is_interrupted(harness: Harness) ->
     await asyncio.wait_for(secrets.entered.wait(), 5)
     await service.aclose()
     secrets.release.set()
+    with pytest.raises(RunStartError, match="shutting down"):
+        await request
+    assert await harness.count_runs() == 0
+    assert harness.events.events == []
+
+
+class BlockingSessions:
+    """A sessionmaker whose sessions open only once released, to record a run in shutdown."""
+
+    def __init__(self, inner: async_sessionmaker[AsyncSession]) -> None:
+        self.inner = inner
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    @asynccontextmanager
+    async def __call__(self) -> AsyncIterator[AsyncSession]:
+        self.entered.set()
+        await self.release.wait()
+        async with self.inner() as session:
+            yield session
+
+
+async def test_run_recorded_during_shutdown_is_interrupted(harness: Harness) -> None:
+    harness.add_script("late", "echo should not run\n")
+    await harness.registry.reload()
+    sessions = BlockingSessions(harness.sessionmaker)
+    service = RunService(
+        settings=harness.settings,
+        # Only the context manager protocol of the sessionmaker is used.
+        sessionmaker=cast(async_sessionmaker[AsyncSession], sessions),
+        registry=harness.registry,
+        events=harness.events,
+        secrets=SecretsEnvProvider(harness.settings.config_dir / "secrets.env"),
+        inherited_environment={},
+    )
+    request = asyncio.create_task(service.start_run("late", RunTrigger.MANUAL, {}))
+    await asyncio.wait_for(sessions.entered.wait(), 5)
+    await service.aclose()
+    sessions.release.set()
     with pytest.raises(RunStartError, match="shutting down"):
         await request
     async with harness.sessionmaker() as session:
@@ -695,3 +737,59 @@ async def test_result_arriving_after_the_interruption_does_not_override_it(
         await session.commit()
     assert (await finish(harness, gated, run_id)).status is RunStatus.INTERRUPTED
     assert run_events(harness, run_id) == [EventType.RUN_STARTED, EventType.RUN_OUTPUT]
+
+
+async def test_skip_requested_during_shutdown_is_refused(harness: Harness) -> None:
+    harness.add_script("solo", "true\n")
+    await harness.registry.reload()
+    gated = GatedExecutor()
+    secrets = BlockingSecrets()
+    secrets.release.set()
+    service = RunService(
+        settings=harness.settings,
+        sessionmaker=harness.sessionmaker,
+        registry=harness.registry,
+        events=harness.events,
+        secrets=secrets,
+        inherited_environment={},
+        executors={"local": gated},
+    )
+    first = await service.start_run("solo", RunTrigger.MANUAL, {})
+    await gated.wait_started(first)
+    secrets.entered.clear()
+    secrets.release.clear()
+    request = asyncio.create_task(service.start_run("solo", RunTrigger.MANUAL, {}))
+    await asyncio.wait_for(secrets.entered.wait(), 5)
+
+    await service.aclose()
+    secrets.release.set()
+
+    with pytest.raises(RunStartError, match="shutting down"):
+        await request
+    assert await harness.count_runs() == 1
+    assert (await harness.row(first)).status is RunStatus.INTERRUPTED
+    assert harness.of_type(EventType.RUN_SKIPPED) == []
+
+
+async def test_queued_run_masks_the_secret_rotated_while_it_waited(harness: Harness) -> None:
+    secrets_file = harness.settings.config_dir / "secrets.env"
+    secrets_file.write_text(f"TOKEN={SECRET}\n")
+    # Each run waits until the test creates "go" in the script folder, then prints the token.
+    body = 'while [ ! -f go ]; do sleep 0.05; done\necho "$TOKEN"\n'
+    folder = harness.add_script("line", body, concurrency="queue", secrets=["TOKEN"])
+    await harness.registry.reload()
+    first = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    second = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    assert (await harness.row(second)).status is RunStatus.QUEUED
+    rotated = "rotated-secret-token-value"
+    secrets_file.write_text(f"TOKEN={rotated}\n")
+    (folder / "go").touch()
+
+    await asyncio.wait_for(harness.service.wait(first), 10)
+    await asyncio.wait_for(harness.service.wait(second), 10)
+
+    assert (await harness.row(second)).status is RunStatus.SUCCEEDED
+    assert harness.lines() == [MASK, MASK]
+    rendered = repr([event.properties for event in harness.events.events])
+    for value in (SECRET, rotated):
+        assert value not in rendered
