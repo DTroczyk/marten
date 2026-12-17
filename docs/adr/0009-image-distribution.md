@@ -35,10 +35,10 @@ Private GHCR images were considered for pre-releases and rejected: the source is
 
 ## Amendment (2026-12-17): package visibility
 
-The context above rejected private GHCR images as a plan. In practice, a new GHCR package starts private, and the maintainer's server can already pull private packages with a `read:packages` token. Making the `marten` package public is therefore **optional**, not a release step:
+The context above rejected private GHCR images as a plan. In practice, a new GHCR package is private by default, and the maintainer's server can already pull private packages with a `read:packages` token. Making the `marten` package public is therefore **optional**, not a release step:
 
 - the release workflow publishes the same tags whether the package is public or private;
 - while it is private, every host that pulls it logs in once with `docker login ghcr.io` and a personal access token (classic) with only `read:packages`, as the README describes;
 - the maintainer may make it public in the package settings at any time; this needs no change in the repository.
 
-The 500 MB storage limit for private packages still applies, so old private versions may need pruning until the package is public.
+While the package is private, its storage may count against the account's Packages quota if GitHub bills the Container registry; prune old versions if needed.
