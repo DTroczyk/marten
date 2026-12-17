@@ -61,6 +61,9 @@ from marten.runner.ssh import SshExecutor
 CANNOT_START_EXIT_CODE = 127
 """Exit code recorded when the process cannot be started (the shell's "not found")."""
 
+CLOSE_TIMEOUT = 10.0
+"""Seconds :meth:`RunService.aclose` waits for ended runs to finish deleting old runs."""
+
 logger = logging.getLogger(__name__)
 
 
@@ -120,6 +123,8 @@ class RunService:
         self._inherited_environment = dict(inherited_environment)
         self._executors = dict(executors) if executors is not None else default_executors(settings)
         self._runs: dict[int, _ActiveRun] = {}
+        # Every run task, including those of runs that have ended but still delete old runs.
+        self._tasks: set[asyncio.Task[None]] = set()
         # Per script with an unfinished run: done when the script's latest run has ended.
         self._last_run_ended: dict[str, asyncio.Future[None]] = {}
         self._closing = False
@@ -140,9 +145,16 @@ class RunService:
     async def aclose(self) -> None:
         """Refuse new runs, mark active runs ``interrupted`` and terminate their processes.
 
-        Queued runs are marked ``interrupted`` too and never start.
+        Queued runs are marked ``interrupted`` too and never start. Runs that have already
+        ended get up to :data:`CLOSE_TIMEOUT` seconds to finish deleting old runs and are
+        then cancelled, so no run uses the database once this returns.
         """
         self._closing = True
+        await self._interrupt_active()
+        await self._finish_ended()
+
+    async def _interrupt_active(self) -> None:
+        """Mark active and queued runs ``interrupted``, cancel them and wait for them."""
         active = list(self._runs.values())
         if not active:
             return
@@ -160,6 +172,18 @@ class RunService:
             run.broker.close()
             self._runs.pop(run.run_id, None)
             self._release(run.script_id, run.ended)
+
+    async def _finish_ended(self) -> None:
+        """Wait for the tasks of ended runs (deleting old runs), cancelling them after
+        :data:`CLOSE_TIMEOUT` seconds."""
+        if not self._tasks:
+            return
+        _, pending = await asyncio.wait(set(self._tasks), timeout=CLOSE_TIMEOUT)
+        if pending:
+            logger.warning("Cancelling %d run(s) still deleting old runs", len(pending))
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
 
     def output(self, run_id: int) -> OutputBroker | None:
         """The live output of an active run, or ``None`` once it has ended."""
@@ -253,6 +277,8 @@ class RunService:
         active.task = asyncio.create_task(
             self._execute(active, prepared, previous), name=f"run-{run.id}"
         )
+        self._tasks.add(active.task)
+        active.task.add_done_callback(self._tasks.discard)
         return run.id
 
     async def _record(
