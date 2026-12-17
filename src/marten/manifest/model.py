@@ -328,9 +328,26 @@ class ScriptManifest(BaseModel):
     concurrency: Literal["skip", "queue"] = "skip"
     """What happens when the script is triggered while it is running."""
     secrets: list[Annotated[str, Field(pattern=SECRET_NAME_PATTERN)]] = Field(default_factory=list)
-    """Names of keys from `secrets.env` to pass to the script."""
+    """Names of keys from `secrets.env` to pass to the script; local scripts only (v1)."""
     notify: bool = True
     """Send a notification when a run fails or times out (M2)."""
+
+    @field_validator("secrets")
+    @classmethod
+    def _check_secrets_are_for_local_scripts(
+        cls, secrets: list[str], info: ValidationInfo
+    ) -> list[str]:
+        # Host runs get only RUN_ID, RUN_TRIGGER and PARAM_* (spec §4, ADR 0010): a host
+        # script listing secrets would silently run without them.
+        run = info.data.get("run")
+        if secrets and isinstance(run, RunSpec) and run.target != LOCAL_TARGET:
+            msg = (
+                f"host scripts cannot use secrets: they are not sent to host {run.target!r}"
+                " in this version (only parameters, RUN_ID and RUN_TRIGGER are);"
+                f" remove secrets or use run.target {LOCAL_TARGET!r}"
+            )
+            raise ValueError(msg)
+        return secrets
 
     @field_validator("params")
     @classmethod

@@ -138,7 +138,7 @@ keep_runs: 5
 | `timeout` | no | `1h` | duration: `30s`, `15m`, `2h` |
 | `keep_runs` | no | `KEEP_RUNS_DEFAULT` | 1–100 |
 | `concurrency` | no | `skip` | `skip` or `queue` |
-| `secrets` | no | `[]` | names of keys from `secrets.env` to inject |
+| `secrets` | no | `[]` | names of keys from `secrets.env` to inject; local scripts only in v1: a host script that lists secrets is invalid (ADR 0010) |
 | `notify` | no | `true` | M2: send a notification when a run fails or times out (§11) |
 
 Host names follow `[a-z][a-z0-9_-]*`; `local` is reserved. Unknown fields are rejected, so new fields can be added later without ambiguity.
@@ -157,13 +157,13 @@ Invalid manifests do not crash the app: the script is listed with its validation
 | `RUN_ID` | run id |
 | `RUN_TRIGGER` | `manual`, `cron`, `once`, `webhook` |
 | `RUN_OUTPUT_DIR` | local runs only: folder whose files are shown in the UI |
-| secrets | only those listed in `secrets` |
+| secrets | local runs only: those listed in `secrets` |
 
 Local scripts run as the app's user, so they are trusted code: they can read `/config/secrets.env` and `/data`, though not the app's own environment (§7). Nothing else from the app's environment reaches a local script except `PATH`, `HOME`, `LANG` and `LC_ALL`; `PATH` never includes the app's own virtualenv. `TZ` is set to the configured time zone, `UV_CACHE_DIR` to `/data/uv-cache` and `UV_PYTHON_DOWNLOADS` to `never` (scripts use the Python in the image). `TZ`, `UV_CACHE_DIR`, `UV_PYTHON_DOWNLOADS`, `RUN_*` and `PARAM_*` are reserved: a run whose listed secrets use these names is refused.
 
 `secrets.env` holds one `KEY=VALUE` per line; blank lines and lines starting with `#` are ignored, one pair of surrounding single or double quotes is removed, and there is no interpolation or escaping. It is read at every run start, so edits apply without a restart. A listed secret that is missing makes the run fail to start with an error naming the key.
 
-For host runs, parameters and `RUN_*` values (`RUN_ID`, `RUN_TRIGGER`; there is no `RUN_OUTPUT_DIR`) are prepended to the command as `KEY=<shlex-quoted value>`. Secrets and the app's own environment are not sent to the host in v1. The host needs a POSIX-compatible login shell for the SSH user (`sh`, `bash`, `dash`, `zsh`), `setsid` (util-linux, present on common Linux distributions) and `kill`; the remote command runs in its own process group so that a timeout or shutdown can end it with everything it started. Parameter values travel in the remote command line, so other users on the host can see them (`ps`, `/proc`) while the run lasts: do not put sensitive data in parameters of host scripts. The whole remote command may be at most 120 KiB (Linux limits one argument to 128 KiB, and quoting can make values longer); a longer one fails the run before connecting, with exit code 127.
+For host runs, parameters and `RUN_*` values (`RUN_ID`, `RUN_TRIGGER`; there is no `RUN_OUTPUT_DIR`) are prepended to the command as `KEY=<shlex-quoted value>`. Secrets and the app's own environment are not sent to the host in v1, so host scripts get no secrets: a host script whose `secrets` list is not empty is rejected as an invalid manifest (an empty list is fine). The host needs a POSIX-compatible login shell for the SSH user (`sh`, `bash`, `dash`, `zsh`), `setsid` (util-linux, present on common Linux distributions) and `kill`; the remote command runs in its own process group so that a timeout or shutdown can end it with everything it started. Parameter values travel in the remote command line, so other users on the host can see them (`ps`, `/proc`) while the run lasts: do not put sensitive data in parameters of host scripts. The whole remote command may be at most 120 KiB (Linux limits one argument to 128 KiB, and quoting can make values longer); a longer one fails the run before connecting, with exit code 127.
 
 Python dependencies are declared with PEP 723 inline metadata in the script; `uv` caches them in `/data/uv-cache`.
 

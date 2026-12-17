@@ -250,6 +250,37 @@ def test_target_must_look_like_a_host_name(target: str, script_dir: Path) -> Non
     assert_error(errors, "run.target", "should match pattern")
 
 
+def test_host_script_with_secrets_is_rejected(script_dir: Path) -> None:
+    data = minimal(run={"target": "host", "command": "backup"}, secrets=["NAS_TOKEN"])
+    errors = errors_of(data, script_dir)
+    assert errors == [
+        ManifestError(
+            "secrets",
+            "host scripts cannot use secrets: they are not sent to host 'host' in this version"
+            " (only parameters, RUN_ID and RUN_TRIGGER are); remove secrets or use"
+            " run.target 'local'",
+        )
+    ]
+
+
+@pytest.mark.parametrize("secrets", [None, []], ids=["omitted", "empty"])
+def test_host_script_without_secrets_is_valid(secrets: list[str] | None, script_dir: Path) -> None:
+    data = minimal(run={"target": "host", "command": "backup"})
+    if secrets is not None:
+        data["secrets"] = secrets
+    assert load(data, script_dir).secrets == []
+
+
+def test_local_script_with_secrets_is_valid(script_dir: Path) -> None:
+    assert load(minimal(secrets=["OLLAMA_URL"]), script_dir).secrets == ["OLLAMA_URL"]
+
+
+def test_host_secrets_rule_waits_for_a_valid_target(script_dir: Path) -> None:
+    data = minimal(run={"target": "nas", "command": "backup"}, secrets=["NAS_TOKEN"])
+    errors = errors_of(data, script_dir)
+    assert {e.location for e in errors} == {"run.target"}
+
+
 def test_host_command_is_not_checked_on_disk(script_dir: Path) -> None:
     data = minimal(run={"target": "host", "command": "/opt/scripts/backup.sh --offsite"})
     assert load(data, script_dir).run.command == "/opt/scripts/backup.sh --offsite"
