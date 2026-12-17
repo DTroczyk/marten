@@ -172,7 +172,7 @@ class RunLogWriter:
         self._written_seq = 0
         self._lock = asyncio.Lock()
         self._flusher: asyncio.Task[None] | None = None
-        self._closed = False
+        self._closing: asyncio.Task[None] | None = None
         self._failed = False
 
     @property
@@ -182,7 +182,7 @@ class RunLogWriter:
 
     async def write(self, line: OutputLine) -> None:
         """Buffer ``line`` (already masked); lines after :meth:`close` are dropped."""
-        if self._closed:
+        if self._closing is not None:
             return
         data = f"{format_line(line)}\n".encode()
         self._buffer.append(data)
@@ -213,11 +213,13 @@ class RunLogWriter:
     async def close(self) -> None:
         """Write what is left, create the file if the run wrote nothing and cap its size.
 
-        Later calls do nothing.
+        Cancelling a caller does not stop the closing: later calls wait until it is done.
         """
-        if self._closed:
-            return
-        self._closed = True
+        if self._closing is None:
+            self._closing = asyncio.create_task(self._close(), name=f"log-close-{self.path}")
+        await asyncio.shield(self._closing)
+
+    async def _close(self) -> None:
         if self._flusher is not None:
             # A flush in progress finishes its thread work before the flusher ends.
             self._flusher.cancel()

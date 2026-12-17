@@ -213,14 +213,19 @@ async def run_log_stream(request: Request, run_id: str) -> Response:
 
     ``log`` carries lines of the log file; ``end`` is sent when the run has ended. When the
     reader falls behind the stream closes without ``end``, and the browser reconnects and
-    receives the whole log again.
+    receives the whole log again. The same happens when the server starts shutting down,
+    so that open streams do not hold up the shutdown.
     """
     run = await _find_run(request, run_id)
     if run is None:
         raise HTTPException(status_code=404)
     settings: Settings = request.app.state.settings
     runs = _run_service(request)
-    items = follow_log(log_path(settings.data_dir, run.script_id, run.id), runs.live_log(run.id))
+    items = follow_log(
+        log_path(settings.data_dir, run.script_id, run.id),
+        runs.live_log(run.id),
+        stop=request.app.state.shutting_down,
+    )
     return StreamingResponse(
         _log_events(request, run.id, items), media_type="text/event-stream", headers=SSE_HEADERS
     )

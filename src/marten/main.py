@@ -46,6 +46,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Scripts run as the same user: keep them from reading this process's environment.
     make_process_undumpable()
     settings: Settings = app.state.settings
+    # Set by begin_shutdown; live-log streams end when it is set.
+    app.state.shutting_down = asyncio.Event()
     # Alembic is blocking and runs its own event loop, so it gets a worker thread.
     await asyncio.to_thread(upgrade_database, settings.data_dir)
     engine = create_engine(database_url(settings.data_dir))
@@ -82,6 +84,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await runs.aclose()
     finally:
         await engine.dispose()
+
+
+def begin_shutdown(app: FastAPI) -> None:
+    """Tell long-lived responses (live-log streams) that the server is shutting down.
+
+    The server calls this when it stops accepting connections: it waits for open
+    connections to close before the lifespan shutdown interrupts active runs, and a live-log
+    stream would otherwise stay open until its run ends. Does nothing before startup.
+    """
+    shutting_down: asyncio.Event | None = getattr(app.state, "shutting_down", None)
+    if shutting_down is not None:
+        shutting_down.set()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

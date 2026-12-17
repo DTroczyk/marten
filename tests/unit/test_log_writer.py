@@ -278,3 +278,29 @@ async def test_log_files_are_readable_only_by_their_owner(tmp_path: Path) -> Non
     await writer.write(line(1, "private"))
     await writer.close()
     assert path.stat().st_mode & 0o077 == 0
+
+
+async def test_a_cancelled_close_still_finishes_and_a_second_close_waits_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    append = writer_module._append
+    started = threading.Event()
+
+    def slow_append(path: Path, data: bytes) -> int:
+        started.set()
+        time.sleep(0.2)
+        return append(path, data)
+
+    monkeypatch.setattr(writer_module, "_append", slow_append)
+    path = tmp_path / "log.txt"
+    writer = RunLogWriter(path, flush_interval=60)
+    await writer.write(line(1, "last words"))
+    first = asyncio.ensure_future(writer.close())
+    assert await asyncio.to_thread(started.wait, 5)
+    # A shutdown cancels the run task while it closes its log.
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await writer.close()
+    assert read_log(path).splitlines() == [format_line(line(1, "last words"))]
+    assert writer.written_seq == 1

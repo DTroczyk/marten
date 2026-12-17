@@ -1,13 +1,18 @@
 """Tests for the command line entry point."""
 
+import asyncio
 import io
 import urllib.error
 from typing import Any
 
 import pytest
+import uvicorn
 from argon2 import PasswordHasher
+from fastapi import FastAPI
 
 from marten import __main__ as cli
+from marten.config import load_settings
+from marten.main import begin_shutdown, create_app
 
 
 def test_invalid_configuration_exits_with_clear_message(
@@ -21,18 +26,63 @@ def test_invalid_configuration_exits_with_clear_message(
     assert "Traceback" not in err
 
 
+def record_servers(env: pytest.MonkeyPatch, *, started: bool = True) -> list[uvicorn.Server]:
+    """Make the server's ``run`` record the server instead of serving."""
+    servers: list[uvicorn.Server] = []
+
+    def fake_run(self: uvicorn.Server, sockets: Any = None) -> None:
+        servers.append(self)
+        self.started = started
+
+    env.setattr(cli._Server, "run", fake_run)
+    return servers
+
+
 def test_serve_runs_uvicorn_with_the_app(env: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[Any, dict[str, Any]]] = []
-    env.setattr("uvicorn.run", lambda app, **kwargs: calls.append((app, kwargs)))
+    servers = record_servers(env)
     assert cli.main(["serve", "--port", "9000"]) == 0
-    [(app, kwargs)] = calls
-    assert app.state.settings.app_secret_key is not None
-    assert kwargs == {
-        "host": "0.0.0.0",  # noqa: S104
-        "port": 9000,
-        "log_config": None,
-        "proxy_headers": False,
-    }
+    [server] = servers
+    config = server.config
+    assert isinstance(config.app, FastAPI)
+    assert config.app.state.settings.app_secret_key is not None
+    assert config.host == "0.0.0.0"  # noqa: S104
+    assert config.port == 9000
+    assert config.log_config is None
+    assert config.proxy_headers is False
+    assert config.timeout_graceful_shutdown == cli.GRACEFUL_SHUTDOWN_TIMEOUT
+
+
+def test_serve_reports_a_server_that_did_not_start(env: pytest.MonkeyPatch) -> None:
+    record_servers(env, started=False)
+    assert cli.main(["serve"]) == cli.EXIT_STARTUP_FAILURE
+
+
+def test_serve_ends_quietly_on_ctrl_c(env: pytest.MonkeyPatch) -> None:
+    def interrupted(self: uvicorn.Server, sockets: Any = None) -> None:
+        self.started = True
+        raise KeyboardInterrupt
+
+    env.setattr(cli._Server, "run", interrupted)
+    assert cli.main(["serve"]) == 0
+
+
+async def test_server_shutdown_tells_the_app_first(env: pytest.MonkeyPatch) -> None:
+    app = create_app(load_settings())
+    app.state.shutting_down = asyncio.Event()
+    seen: list[bool] = []
+
+    async def uvicorn_shutdown(self: uvicorn.Server, sockets: Any = None) -> None:
+        seen.append(app.state.shutting_down.is_set())
+
+    env.setattr(uvicorn.Server, "shutdown", uvicorn_shutdown)
+    await cli._Server(uvicorn.Config(app), app).shutdown()
+    assert seen == [True]
+
+
+def test_begin_shutdown_before_startup_does_nothing(env: pytest.MonkeyPatch) -> None:
+    app = create_app(load_settings())
+    begin_shutdown(app)
+    assert not hasattr(app.state, "shutting_down")
 
 
 def test_reload_uses_the_factory_import_string(env: pytest.MonkeyPatch) -> None:
@@ -43,6 +93,7 @@ def test_reload_uses_the_factory_import_string(env: pytest.MonkeyPatch) -> None:
     assert app == "marten.main:create_app"
     assert kwargs["factory"] is True
     assert kwargs["reload"] is True
+    assert kwargs["timeout_graceful_shutdown"] == cli.GRACEFUL_SHUTDOWN_TIMEOUT
     # TRUSTED_PROXIES is applied by Marten; uvicorn must not rewrite the client first.
     assert kwargs["proxy_headers"] is False
 
