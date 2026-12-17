@@ -24,12 +24,15 @@ from marten.manifest.model import (
 
 MANIFEST_FILE = "script.yaml"
 MAX_MANIFEST_BYTES = 256 * 1024
-MAX_MANIFEST_NODES = 200_000
-"""Values in ``script.yaml`` with every alias expanded.
+MAX_MANIFEST_NODES = 400_000
+"""YAML nodes in ``script.yaml`` with every alias expanded.
 
-Above what a file of :data:`MAX_MANIFEST_BYTES` can hold without aliases (two bytes per
-value at least), so it only stops alias bombs: a small file that aliases a large mapping
-thousands of times would otherwise take minutes and gigabytes to validate.
+Without aliases a file holds at most 1.5 nodes per byte: a node takes no bytes of its own
+only as the implicit null key or value of a mapping, and the densest case is a flow
+sequence of ``?`` items (``[?,?,?]``), each a single-pair mapping of two nulls, so three
+nodes per two bytes. The limit is above 1.5 x :data:`MAX_MANIFEST_BYTES`, so only aliases
+reach it: it stops alias bombs, small files that alias a large mapping thousands of times
+and would otherwise take minutes and gigabytes to validate.
 """
 _SCRIPT_ID_RE = re.compile(r"[a-z0-9_-]+")
 
@@ -84,7 +87,7 @@ def _children(node: yaml.Node) -> list[yaml.Node]:
 
 
 def _check_expanded_size(root: yaml.Node) -> None:
-    """Reject documents with more than :data:`MAX_MANIFEST_NODES` values or recursive aliases.
+    """Reject documents with more than :data:`MAX_MANIFEST_NODES` nodes or recursive aliases.
 
     Aliases make the node graph a DAG; the expanded size of every node is computed once,
     iteratively, so neither time nor stack depth depends on how often a node is aliased.
@@ -100,7 +103,7 @@ def _check_expanded_size(root: yaml.Node) -> None:
             sizes[key] = 1 + sum(sizes[id(child)] for child in _children(node))
             if sizes[key] > MAX_MANIFEST_NODES:
                 msg = (
-                    f"{MANIFEST_FILE} has more than {MAX_MANIFEST_NODES:,} values "
+                    f"{MANIFEST_FILE} has more than {MAX_MANIFEST_NODES:,} YAML nodes "
                     "with aliases expanded"
                 )
                 raise _FileProblemError(msg)

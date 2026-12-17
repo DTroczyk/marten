@@ -305,7 +305,7 @@ def test_alias_bomb_is_rejected_quickly(tmp_path: Path) -> None:
     started = time.perf_counter()
     [entry] = discover_scripts(tmp_path, HOSTS)
     elapsed = time.perf_counter() - started
-    assert messages(entry) == "script.yaml has more than 200,000 values with aliases expanded"
+    assert messages(entry) == "script.yaml has more than 400,000 YAML nodes with aliases expanded"
     assert elapsed < 10, f"took {elapsed:.1f}s"
 
 
@@ -314,7 +314,31 @@ def test_aliases_within_the_limit_are_fine(tmp_path: Path) -> None:
     add_script(tmp_path, "demo", VALID + f"x: &p {param}\nparams: [*p]\n")
     [entry] = discover_scripts(tmp_path, HOSTS)
     assert messages(entry) == "x: unknown field"
-    assert MAX_MANIFEST_NODES * 2 > MAX_MANIFEST_BYTES  # no alias-free file reaches the limit
+
+
+def test_node_limit_is_above_the_densest_alias_free_file() -> None:
+    assert 2 * MAX_MANIFEST_NODES > 3 * MAX_MANIFEST_BYTES  # at most 1.5 nodes per byte
+
+
+@pytest.mark.parametrize(
+    ("item", "nodes_per_byte"),
+    [("?", 1.5), ("a", 1.0)],
+    ids=["flow-seq-of-empty-pairs", "flow-map-of-bare-keys"],
+)
+def test_alias_free_file_at_the_byte_cap_passes_the_node_check(
+    tmp_path: Path, item: str, nodes_per_byte: float
+) -> None:
+    open_, close = ("[", "]") if item == "?" else ("{", "}")
+    head = VALID + f"x: {open_}"
+    count = (MAX_MANIFEST_BYTES - len(head) - 2) // 2
+    manifest = head + ",".join([item] * count) + close + "\n"
+    manifest += " " * (MAX_MANIFEST_BYTES - len(manifest))  # exactly at the byte cap
+    assert len(manifest.encode()) == MAX_MANIFEST_BYTES
+    nodes = 1 + 2 * count if item == "a" else 1 + 3 * count
+    assert nodes > MAX_MANIFEST_BYTES * nodes_per_byte * 0.99
+    add_script(tmp_path, "dense", manifest)
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    assert messages(entry) == "x: unknown field"
 
 
 def test_recursive_alias_is_reported(tmp_path: Path) -> None:
