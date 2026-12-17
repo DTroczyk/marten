@@ -20,7 +20,12 @@ from marten.events.dispatcher import EventDispatcher
 from marten.events.model import login_failed
 from marten.proxies import client_ip
 from marten.web.rendering import render
-from marten.web.security import CSRF_ERROR_DETAIL, public
+from marten.web.security import (
+    CSRF_ERROR_DETAIL,
+    PUBLIC_FORM_MAX_BODY_BYTES,
+    PUBLIC_FORM_MAX_FIELDS,
+    public,
+)
 from marten.web.urls import safe_redirect_path, url_path
 
 logger = logging.getLogger(__name__)
@@ -78,7 +83,12 @@ async def login_page(
     return _login_page(request, next_path, None, 200)
 
 
-@router.post("/login", name="login_submit")
+@router.post(
+    "/login",
+    name="login_submit",
+    max_body_size=PUBLIC_FORM_MAX_BODY_BYTES,
+    form_limits={"max_fields": PUBLIC_FORM_MAX_FIELDS, "max_files": 0},
+)
 @public
 async def login_submit(
     request: Request,

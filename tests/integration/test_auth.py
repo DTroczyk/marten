@@ -32,7 +32,14 @@ from marten.events import lifecycle
 from marten.events.model import EventType
 from marten.events.sinks import SinkType
 from marten.main import create_app
-from marten.web.security import CSRF_HEADER, is_public_route
+from marten.web.security import (
+    CSRF_HEADER,
+    PUBLIC_FORM_MAX_BODY_BYTES,
+    PUBLIC_FORM_MAX_FIELDS,
+    UNSAFE_METHODS,
+    is_public_route,
+)
+from marten.web.urls import MAX_REDIRECT_LENGTH
 from tests.event_fakes import FakeSink
 
 PASSWORD = "correct horse battery staple"  # noqa: S105  # test-only password
@@ -435,6 +442,102 @@ async def test_form_token_from_another_session_is_forbidden(
         await sign_in(first)
         response = await first.post("/logout", data={"csrf_token": other_token})
     assert response.status_code == 403
+
+
+# --- body size cap -----------------------------------------------------------------------
+
+
+async def oversized_chunks(taken: list[int]) -> AsyncIterator[bytes]:
+    """A streamed login body far above the cap, without ``Content-Length``."""
+    for _ in range(64):
+        taken.append(1)
+        yield b"password=" + b"x" * 4096
+
+
+async def test_oversized_login_is_rejected_before_parsing(auth_env: pytest.MonkeyPatch) -> None:
+    app = new_app()
+    async with running(app) as client:
+        token = csrf_token_in((await client.get("/login")).text)
+        padded = {"csrf_token": token, "password": "x" * (PUBLIC_FORM_MAX_BODY_BYTES + 1)}
+        declared = await client.post("/login", data=padded)
+        taken: list[int] = []
+        chunked = await client.post(
+            "/login",
+            content=oversized_chunks(taken),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        # Rejected bodies are not login attempts: nothing is recorded or rate-limited.
+        assert await attempts(app) == []
+        assert (await submit_password(client)).status_code == 303
+    assert declared.status_code == 413
+    assert chunked.status_code == 413
+    assert len(taken) < 64
+
+
+async def test_login_body_cap_applies_under_base_path(auth_env: pytest.MonkeyPatch) -> None:
+    auth_env.setenv("BASE_PATH", "/marten")
+    async with running(new_app()) as client:
+        response = await client.post(
+            "/marten/login", data={"password": "x" * (PUBLIC_FORM_MAX_BODY_BYTES + 1)}
+        )
+        assert (await submit_password(client, prefix="/marten")).status_code == 303
+    assert response.status_code == 413
+
+
+async def test_login_with_the_longest_next_fits_the_cap(auth_env: pytest.MonkeyPatch) -> None:
+    # A 4-byte UTF-8 character becomes 12 characters once percent-encoded.
+    next_path = "/" + "\U0001d11e" * (MAX_REDIRECT_LENGTH - 1)
+    async with running(new_app()) as client:
+        response = await submit_password(client, password="p" * 1024 + PASSWORD, next=next_path)
+    # Within the cap: the password check answers (401), not the body limit (413).
+    assert response.status_code == 401
+
+
+async def test_signed_in_forms_are_not_capped(auth_env: pytest.MonkeyPatch) -> None:
+    async with running(new_app()) as client:
+        token = await sign_in(client)
+        response = await client.post(
+            "/logout", data={"csrf_token": token, "padding": "x" * (PUBLIC_FORM_MAX_BODY_BYTES + 1)}
+        )
+    assert response.status_code == 303
+
+
+async def test_login_form_field_count_is_capped(auth_env: pytest.MonkeyPatch) -> None:
+    app = new_app()
+    async with running(app) as client:
+        token = csrf_token_in((await client.get("/login")).text)
+        extra = {f"f{index}": "" for index in range(PUBLIC_FORM_MAX_FIELDS)}
+        response = await client.post(
+            "/login", data={"csrf_token": token, "password": WRONG_PASSWORD, **extra}
+        )
+        assert await attempts(app) == []
+    assert response.status_code == 400
+
+
+async def test_language_switch_body_is_capped(auth_env: pytest.MonkeyPatch) -> None:
+    async with running(new_app()) as client:
+        token = csrf_token_in((await client.get("/login")).text)
+        oversized = await client.post(
+            "/language",
+            data={"csrf_token": token, "language": "x" * (PUBLIC_FORM_MAX_BODY_BYTES + 1)},
+        )
+        switched = await client.post("/language", data={"csrf_token": token, "language": "pl"})
+    assert oversized.status_code == 413
+    assert switched.status_code == 303
+
+
+def test_every_public_form_route_caps_its_body(auth_env: pytest.MonkeyPatch) -> None:
+    public_forms = {
+        route.path: route.original_route
+        for route in iter_route_contexts(new_app().routes)
+        if is_public_route(route)
+        and isinstance(route.original_route, APIRoute)
+        and not UNSAFE_METHODS.isdisjoint(route.original_route.methods or ())
+    }
+    assert set(public_forms) == {"/login", "/language"}
+    for original in public_forms.values():
+        assert original.max_body_size == PUBLIC_FORM_MAX_BODY_BYTES
+        assert original.form_limits == {"max_fields": PUBLIC_FORM_MAX_FIELDS, "max_files": 0}
 
 
 # --- rate limiting -----------------------------------------------------------------------
