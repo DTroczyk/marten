@@ -188,19 +188,22 @@ async def test_change_during_scan_is_not_missed(
     assert await registry.check_for_changes() is False
 
 
-async def test_failed_scan_is_not_retried_until_something_changes(
+async def test_failed_scan_is_retried_on_the_next_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    add_script(tmp_path, "demo")
     registry = ManifestRegistry(tmp_path, set())
+    await registry.reload()
+    add_script(tmp_path, "other")
 
     def broken(scripts_dir: Path, host_names: frozenset[str]) -> list[ScriptEntry]:
         raise OSError("disk gone")
 
     monkeypatch.setattr(TARGET, broken)
     with pytest.raises(OSError, match="disk gone"):
-        await registry.reload()
-    assert await registry.check_for_changes() is False
-    monkeypatch.undo()
-    add_script(tmp_path, "demo")
-    assert await registry.check_for_changes() is True
+        await registry.check_for_changes()
     assert [e.id for e in registry.entries] == ["demo"]
+    monkeypatch.undo()
+    assert await registry.check_for_changes() is True
+    assert [e.id for e in registry.entries] == ["demo", "other"]
+    assert await registry.check_for_changes() is False
