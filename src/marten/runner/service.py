@@ -123,8 +123,8 @@ class RunService:
         self._inherited_environment = dict(inherited_environment)
         self._executors = dict(executors) if executors is not None else default_executors(settings)
         self._runs: dict[int, _ActiveRun] = {}
-        # Every run task, including those of runs that have ended but still delete old runs.
-        self._tasks: set[asyncio.Task[None]] = set()
+        # Every run's task by run id, including runs that have ended but still delete old runs.
+        self._tasks: dict[int, asyncio.Task[None]] = {}
         # Per script with an unfinished run: done when the script's latest run has ended.
         self._last_run_ended: dict[str, asyncio.Future[None]] = {}
         self._closing = False
@@ -178,7 +178,7 @@ class RunService:
         :data:`CLOSE_TIMEOUT` seconds."""
         if not self._tasks:
             return
-        _, pending = await asyncio.wait(set(self._tasks), timeout=CLOSE_TIMEOUT)
+        _, pending = await asyncio.wait(set(self._tasks.values()), timeout=CLOSE_TIMEOUT)
         if pending:
             logger.warning("Cancelling %d run(s) still deleting old runs", len(pending))
             for task in pending:
@@ -200,10 +200,11 @@ class RunService:
         return LiveLog(active.broker, active.log) if active is not None else None
 
     async def wait(self, run_id: int) -> None:
-        """Wait until the run has ended; returns at once for runs that are not active."""
-        active = self._runs.get(run_id)
-        if active is not None and active.task is not None:
-            await asyncio.wait({active.task})
+        """Wait until the run has ended and its old runs are deleted; returns at once for runs
+        that are done."""
+        task = self._tasks.get(run_id)
+        if task is not None:
+            await asyncio.wait({task})
 
     async def display_masker(self, script_id: str) -> Masker | None:
         """A masker for the current secret values of a script, to show stored run data.
@@ -277,8 +278,8 @@ class RunService:
         active.task = asyncio.create_task(
             self._execute(active, prepared, previous), name=f"run-{run.id}"
         )
-        self._tasks.add(active.task)
-        active.task.add_done_callback(self._tasks.discard)
+        self._tasks[run.id] = active.task
+        active.task.add_done_callback(lambda _: self._tasks.pop(run.id, None))
         return run.id
 
     async def _record(
@@ -320,6 +321,8 @@ class RunService:
         self._events.emit(
             run_skipped(script=script_id, run_id=run.id, trigger=trigger, target=run.target)
         )
+        # Inline, outside _tasks: safe at shutdown, as the scheduler stops before aclose() and
+        # the server has finished its requests by then, so no skip is still in progress.
         await self._apply_retention(script_id, prepared.manifest)
         return run.id
 

@@ -684,6 +684,31 @@ async def test_shutdown_waits_for_runs_that_are_deleting_old_runs(
     assert (await harness.row(run_id)).status is RunStatus.SUCCEEDED
 
 
+async def test_wait_returns_once_old_runs_are_deleted(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deleting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_retention(*args: Any) -> None:
+        deleting.set()
+        await release.wait()
+        await apply_retention(*args)
+
+    monkeypatch.setattr("marten.runner.service.apply_retention", slow_retention)
+    harness.add_script("tidy", "true\n", keep_runs=1)
+    await harness.registry.reload()
+    run_id = await harness.service.start_run("tidy", RunTrigger.MANUAL, {})
+    await asyncio.wait_for(deleting.wait(), 10)
+
+    waiting = asyncio.create_task(harness.service.wait(run_id))
+    await asyncio.sleep(0.1)
+    assert not waiting.done()
+    release.set()
+    await asyncio.wait_for(waiting, 5)
+    await asyncio.wait_for(harness.service.wait(run_id), 1)
+
+
 async def test_shutdown_cancels_runs_that_take_too_long_to_delete_old_runs(
     harness: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
