@@ -27,6 +27,7 @@ from marten.events.sinks.base import SinkUnavailableError
 from marten.events.sinks.seq import (
     MAX_STRING_LENGTH,
     SeqSink,
+    _redirect_origin,
     create_seq_sink,
     request_bodies,
     to_clef,
@@ -325,9 +326,13 @@ async def test_redirect_is_not_followed_by_a_real_client() -> None:
     status_line = b"301 Moved Permanently\r\nLocation: https://seq.example/api/events/raw?clef"
     async with fake_seq(received, status_line) as port:
         sink = SeqSink(f"http://127.0.0.1:{port}", API_KEY)
-        with pytest.raises(SinkUnavailableError, match=r"301 redirecting to https://seq\.example"):
-            await sink.send([login_failed("::1")])
-        await sink.aclose()
+        try:
+            with pytest.raises(
+                SinkUnavailableError, match=r"301 redirecting to https://seq\.example"
+            ):
+                await sink.send([login_failed("::1")])
+        finally:
+            await sink.aclose()
     assert len(received) == 1
 
 
@@ -363,9 +368,52 @@ async def test_redirected_events_stay_buffered_until_seq_url_is_fixed(
     assert API_KEY not in caplog.text
 
 
-async def test_malformed_redirect_location_is_not_delivered() -> None:
-    _, sink = redirecting(302, "mailto:ops@example.com")
+@pytest.mark.parametrize(
+    ("location", "error"),
+    [
+        ("mailto:ops@example.com", "InvalidURL"),
+        ("https://xn--n3h.example/", "InvalidCodepoint"),
+        ("http://user:pw@[::1", "RemoteProtocolError"),
+        ("http://user:pw@seq.example:port/", "RemoteProtocolError"),
+    ],
+)
+async def test_malformed_redirect_location_is_retried_without_details(
+    location: str, error: str
+) -> None:
+    _, sink = redirecting(302, location)
     with pytest.raises(SinkUnavailableError) as raised:
         await sink.send([login_failed("::1")])
     await sink.aclose()
-    assert str(raised.value) == "Seq answered a redirect to an invalid URL; check SEQ_URL"
+    assert str(raised.value) == (
+        f"Seq answered a redirect to an invalid URL; check SEQ_URL ({error})"
+    )
+
+
+@pytest.mark.parametrize(
+    ("location", "origin"),
+    [
+        ("http://[::1]:8443/x", "http://[::1]:8443"),
+        ("https://[2001:db8::5]/", "https://[2001:db8::5]"),
+        ("https://u:p@/path", None),
+        ("https:/relative", None),
+    ],
+)
+async def test_redirect_target_is_formatted_for_the_log(location: str, origin: str | None) -> None:
+    _, sink = redirecting(301, location)
+    with pytest.raises(SinkUnavailableError) as raised:
+        await sink.send([login_failed("::1")])
+    await sink.aclose()
+    target = f" redirecting to {origin}" if origin else ""
+    assert str(raised.value) == (
+        f"Seq answered HTTP 301{target}; check SEQ_URL (redirects are not followed)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("location", "origin"),
+    [("http://[::1", None), ("https://xn--n3h.example/", "https://xn--n3h.example")],
+)
+def test_redirect_origin_is_defensive(location: str, origin: str | None) -> None:
+    request = httpx.Request("POST", "http://seq:5341/api/events/raw?clef")
+    response = httpx.Response(301, headers={"Location": location}, request=request)
+    assert _redirect_origin(response) == origin

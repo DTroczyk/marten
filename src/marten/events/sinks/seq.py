@@ -45,6 +45,8 @@ RETRYABLE_STATUSES = frozenset(
 )
 """4xx answers that a configuration change or waiting can fix, so the batch is retried."""
 
+INVALID_REDIRECT = "Seq answered a redirect to an invalid URL; check SEQ_URL"
+
 
 def _clean(value: str) -> str:
     """Make ``value`` encodable as UTF-8 and cut it to :data:`MAX_STRING_LENGTH` characters.
@@ -106,9 +108,29 @@ def _redirect_origin(response: httpx.Response) -> str | None:
     location = response.headers.get("Location")
     if not location:
         return None
-    target = response.request.url.join(location)
+    try:
+        target = response.request.url.join(location)
+    except (httpx.InvalidURL, UnicodeError):
+        return None
+    # The raw ASCII host (punycode for IDNs): decoding an IDN can fail or show look-alikes.
+    host = target.raw_host.decode("ascii", "replace")
+    if not host:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
     port = f":{target.port}" if target.port is not None else ""
-    return f"{target.scheme}://{target.host}{port}"
+    return f"{target.scheme}://{host}{port}"
+
+
+def _is_invalid_location(exc: httpx.TransportError) -> bool:
+    """Whether httpx raised ``exc`` for an unparsable redirect ``Location``, not the network.
+
+    httpx re-raises the :class:`httpx.InvalidURL` of a bad ``Location`` as a
+    :class:`httpx.RemoteProtocolError` (``from None``, which keeps it as the context).
+    """
+    return isinstance(exc, httpx.RemoteProtocolError) and isinstance(
+        exc.__context__, httpx.InvalidURL
+    )
 
 
 def _unavailable_message(response: httpx.Response) -> str:
@@ -160,16 +182,16 @@ class SeqSink:
             await self._post(body)
 
     async def _post(self, body: bytes) -> None:
+        # httpx parses a redirect's Location even when it does not follow it, so a bad
+        # Location surfaces as an exception of post(). The details are left out of the
+        # message: they could hold credentials.
         try:
             response = await self._client.post(self._endpoint, content=body)
         except httpx.TransportError as exc:
-            msg = f"cannot reach Seq ({type(exc).__name__})"
-            raise SinkUnavailableError(msg) from exc
-        except httpx.InvalidURL as exc:
-            # httpx parses a redirect's Location even when not following it. The details
-            # are left out: they could hold credentials.
-            msg = "Seq answered a redirect to an invalid URL; check SEQ_URL"
-            raise SinkUnavailableError(msg) from exc
+            msg = INVALID_REDIRECT if _is_invalid_location(exc) else "cannot reach Seq"
+            raise SinkUnavailableError(f"{msg} ({type(exc).__name__})") from exc
+        except (httpx.InvalidURL, UnicodeError) as exc:
+            raise SinkUnavailableError(f"{INVALID_REDIRECT} ({type(exc).__name__})") from exc
         status = response.status_code
         if response.is_success:
             return
