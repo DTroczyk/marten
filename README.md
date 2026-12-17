@@ -17,6 +17,108 @@
 
 **Pre-release.** Marten is under active development towards v0.1.0 and not ready for use yet. Follow the [roadmap](docs/roadmap.md) and the [milestones](https://github.com/DTroczyk/marten/milestones).
 
+## Installation
+
+Marten runs as one container, installed with Docker Compose. You need a Linux server with Docker Engine and the Compose plugin. Read [Security](#security) first: the panel runs arbitrary code and belongs on a trusted network only.
+
+### 1. Get the image
+
+Images are published to the GitHub Container Registry as `ghcr.io/dtroczyk/marten` (see [Images](#images) for the tags). The package may be private. If `docker pull` answers `denied` or `unauthorized`, log in to GHCR first with a GitHub account that has access to the package and a [personal access token (classic)](https://github.com/settings/tokens) with only the `read:packages` scope:
+
+```sh
+docker login ghcr.io -u <github-user>   # when asked for the password, paste the token
+docker pull ghcr.io/dtroczyk/marten:0.1.0
+```
+
+Docker stores the login in `~/.docker/config.json` (or in a credential helper if one is configured), so `docker compose pull` works afterwards too. Use a token that can only read packages, and revoke it on GitHub when the server no longer needs it.
+
+### 2. Create the folders
+
+```sh
+mkdir -p /srv/marten && cd /srv/marten   # or any folder you own
+mkdir -p scripts config data secrets
+```
+
+Copy [`compose.yaml`](compose.yaml) from this repository (from the tag of the version you install) into `/srv/marten`. The folders become the container's volumes:
+
+| Host folder | In the container | Contents | Owner |
+| --- | --- | --- | --- |
+| `./scripts` | `/scripts` | one folder per script, each with a `script.yaml` ([docs/script-manifest.md](docs/script-manifest.md)) | you; readable by `PUID` |
+| `./config` | `/config` | `secrets.env` (script secrets), `ssh/id_ed25519` and `ssh/known_hosts` (host scripts) | you; readable by `PUID`, not by others |
+| `./data` | `/data` | database `app.db`, run logs and outputs, uv cache | the app (ownership set to `PUID:PGID` at start) |
+| `./secrets` | `/run/secrets` | the password hash and the session key (Docker secrets) | readable by `PUID` |
+
+**`PUID` and `PGID`** (default `1000`) are the user and group ids the app runs as; the container never runs the app as root. Set them to the owner of the folders above (`id -u`, `id -g`). Local scripts run as this user too, so they can read `/config` and `/data`.
+
+### 3. Create the password hash and the session key
+
+Marten has one account. Its password is stored only as an argon2 hash, generated with the image itself (no Python needed on the server):
+
+```sh
+read -rs -p "Password: " MARTEN_PASSWORD; echo
+printf '%s\n' "$MARTEN_PASSWORD" \
+  | docker run --rm -i ghcr.io/dtroczyk/marten:0.1.0 python -m marten hash-password --stdin \
+  > secrets/password_hash
+unset MARTEN_PASSWORD
+```
+
+In bash, this reads the password without echoing it and without leaving it in the shell history or the process list. To be prompted twice by Marten instead, run `docker run --rm -it ghcr.io/dtroczyk/marten:0.1.0 python -m marten hash-password` and paste the printed hash (one line starting with `$argon2id$`) into `secrets/password_hash`.
+
+The session key signs session cookies and CSRF tokens and must be at least 32 characters:
+
+```sh
+openssl rand -hex 32 > secrets/secret_key
+chmod 600 secrets/password_hash secrets/secret_key
+```
+
+Changing the session key logs every session out.
+
+### 4. Adjust `compose.yaml`
+
+The example sets the essentials: `TZ` (used for cron schedules and display), `PUID`/`PGID`, and the secrets as `APP_PASSWORD_HASH_FILE` and `APP_SECRET_KEY_FILE`. Every secret setting (`APP_PASSWORD_HASH`, `APP_SECRET_KEY`, `SEQ_API_KEY`) can be given either directly or as `<NAME>_FILE` with the path of a file holding it; setting both is an error.
+
+- **Image tag**: the example uses `latest`; replace it with a version such as `0.1.0` to upgrade only when you decide to.
+- **Port**: the panel listens on port 8000. Publish it only on a trusted network, e.g. `"192.168.1.10:8000:8000"` to bind one LAN address.
+- **Reverse proxy** (optional): to serve the panel under a subpath, set `BASE_PATH`, e.g. `/marten`; every route including `/health` lives under it, and the proxy forwards the path unchanged (no prefix stripping). Set `TRUSTED_PROXIES` to the proxy's address or range (comma-separated IPs or CIDRs): `X-Forwarded-For` and `X-Forwarded-Proto` are honoured only from those peers, which gives the real client address for the login rate limit and lets Marten detect HTTPS for the `Secure` cookie flag.
+- **Central logging** (optional): `EVENT_SINKS: seq` with `SEQ_URL` (and optionally `SEQ_API_KEY_FILE`); see [docs/event-sinks.md](docs/event-sinks.md).
+- **Host scripts** (optional): `SSH_HOST`, `SSH_USER` and `extra_hosts`; follow [docs/host-ssh-setup.md](docs/host-ssh-setup.md).
+
+Other settings (all optional):
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `DEFAULT_LANGUAGE` | `en` | UI language when the browser asks for none of the supported ones (`en`, `pl`) |
+| `KEEP_RUNS_DEFAULT` | `3` | runs kept per script when its manifest sets no `keep_runs` (1–100) |
+| `SESSION_MAX_AGE` | `7d` | login lifetime, e.g. `12h` or `30d` |
+| `SESSION_COOKIE_SECURE` | `auto` | `auto`, `true` or `false`; `auto` sets the `Secure` flag for requests that arrived over HTTPS |
+| `SCRIPTS_DIR`, `CONFIG_DIR`, `DATA_DIR` | `/scripts`, `/config`, `/data` | paths inside the container; normally left alone |
+
+The full list is in [spec §6](docs/spec.md#6-configuration-environment-variables). An invalid configuration stops the container at startup with a message naming each wrong variable (`docker compose logs marten`); secret values are never printed.
+
+### 5. Start
+
+```sh
+docker compose up -d
+docker compose ps      # STATUS becomes "healthy"
+```
+
+Open `http://<server>:8000` (plus `BASE_PATH`, if set) and log in with your password.
+
+### 6. Add scripts
+
+Each script is a folder in `./scripts` with a `script.yaml`; see [docs/script-manifest.md](docs/script-manifest.md) and the [examples](examples/scripts/). Script secrets go into `./config/secrets.env` as `KEY=VALUE` lines and reach only the scripts that list them. Changes are picked up within a few seconds, without a restart.
+
+### Upgrading
+
+Change the image tag in `compose.yaml` (or keep `latest`), then:
+
+```sh
+docker compose pull
+docker compose up -d
+```
+
+The database is migrated automatically at startup. Back up `./data` before upgrading.
+
 ## Images
 
 Images are published to the GitHub Container Registry for every version tag ([ADR 0009](docs/adr/0009-image-distribution.md)). The first one will be `v0.1.0`; pre-releases (`beta`) start with 0.2.0.
@@ -27,11 +129,16 @@ Images are published to the GitHub Container Registry for every version tag ([AD
 | `ghcr.io/dtroczyk/marten:latest` | newest stable release |
 | `ghcr.io/dtroczyk/marten:<version>`, `:<major>.<minor>` | a specific version |
 
-```sh
-docker pull ghcr.io/dtroczyk/marten:latest
-```
+Version tags are `X.Y.Z` (e.g. `0.1.0`) and `X.Y` (e.g. `0.1`, the newest patch of that line); `X` follows from 1.0. If the package is private, log in to `ghcr.io` first ([step 1 of the installation](#1-get-the-image)).
 
 From v1.0.0, stable releases are also published to Docker Hub.
+
+## Documentation
+
+- [docs/script-manifest.md](docs/script-manifest.md): every `script.yaml` field, with examples
+- [docs/host-ssh-setup.md](docs/host-ssh-setup.md): running scripts on the Docker host over SSH
+- [docs/event-sinks.md](docs/event-sinks.md): sending run events to Seq
+- [docs/spec.md](docs/spec.md): the full specification
 
 ## Security
 
