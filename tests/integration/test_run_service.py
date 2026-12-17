@@ -24,6 +24,7 @@ from marten.db.models import Run, RunStatus, RunTrigger
 from marten.events.model import Event, EventLevel, EventType
 from marten.logs.live import follow_log
 from marten.logs.paths import log_path, run_folder
+from marten.logs.retention import apply_retention
 from marten.main import create_app
 from marten.manifest import ManifestRegistry
 from marten.masking import MASK
@@ -653,6 +654,87 @@ async def test_shutdown_interrupts_queued_runs_which_never_start(
     assert gated.order == [first]
     assert run_events(harness, second) == []
     assert harness.service.output(second) is None
+
+
+async def test_shutdown_waits_for_runs_that_are_deleting_old_runs(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The run has ended, but its task still uses the database: shutting down must not
+    # leave it behind, or the engine is disposed under it and its connection leaks (#90).
+    deleting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_retention(*args: Any) -> None:
+        deleting.set()
+        await release.wait()
+        await apply_retention(*args)
+
+    monkeypatch.setattr("marten.runner.service.apply_retention", slow_retention)
+    harness.add_script("tidy", "true\n", keep_runs=1)
+    await harness.registry.reload()
+    run_id = await harness.service.start_run("tidy", RunTrigger.MANUAL, {})
+    await asyncio.wait_for(deleting.wait(), 10)
+    assert harness.service.live_log(run_id) is None
+
+    closing = asyncio.create_task(harness.service.aclose())
+    await asyncio.sleep(0.1)
+    assert not closing.done()
+    release.set()
+    await asyncio.wait_for(closing, 5)
+    assert (await harness.row(run_id)).status is RunStatus.SUCCEEDED
+
+
+async def test_wait_returns_once_old_runs_are_deleted(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deleting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_retention(*args: Any) -> None:
+        deleting.set()
+        await release.wait()
+        await apply_retention(*args)
+
+    monkeypatch.setattr("marten.runner.service.apply_retention", slow_retention)
+    harness.add_script("tidy", "true\n", keep_runs=1)
+    await harness.registry.reload()
+    run_id = await harness.service.start_run("tidy", RunTrigger.MANUAL, {})
+    await asyncio.wait_for(deleting.wait(), 10)
+
+    waiting = asyncio.create_task(harness.service.wait(run_id))
+    await asyncio.sleep(0.1)
+    assert not waiting.done()
+    release.set()
+    await asyncio.wait_for(waiting, 5)
+    await asyncio.wait_for(harness.service.wait(run_id), 1)
+
+
+async def test_shutdown_cancels_runs_that_take_too_long_to_delete_old_runs(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    deleting = asyncio.Event()
+    session_closed = asyncio.Event()
+
+    async def stuck_retention(*args: Any) -> None:
+        try:
+            async with harness.sessionmaker() as session:
+                await session.execute(select(Run.id))
+                deleting.set()
+                await asyncio.Event().wait()
+        finally:
+            session_closed.set()
+
+    monkeypatch.setattr("marten.runner.service.apply_retention", stuck_retention)
+    monkeypatch.setattr("marten.runner.service.CLOSE_TIMEOUT", 0.1)
+    harness.add_script("stuck", "true\n")
+    await harness.registry.reload()
+    await harness.service.start_run("stuck", RunTrigger.MANUAL, {})
+    await asyncio.wait_for(deleting.wait(), 10)
+
+    with caplog.at_level(logging.WARNING):
+        await asyncio.wait_for(harness.service.aclose(), 5)
+    assert session_closed.is_set()
+    assert "Cancelling 1 run(s) still deleting old runs" in caplog.text
 
 
 async def test_queued_run_interrupted_meanwhile_does_not_start(

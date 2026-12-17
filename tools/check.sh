@@ -10,3 +10,4 @@ uv run --no-sync python tools/check_catalogs.py
 uv run --no-sync pybabel -q compile -d src/marten/locales -D messages
 uv run --no-sync coverage run -m pytest
 uv run --no-sync coverage report
+sh tools/check_coverage.sh --without-ssh
