@@ -1,6 +1,8 @@
 # Running scripts on the Docker host over SSH
 
-Scripts with `run.target: host` run on the Docker host, not in the container: backups of host disks, maintenance, tools installed only on the host. Marten reaches the host over SSH as a dedicated, limited user ([ADR 0004](adr/0004-run-host-scripts-over-ssh.md)). The container never gets the Docker socket or `privileged` mode; the host decides exactly what Marten may do, with standard Unix tools.
+Scripts with `run.target: host` run on the Docker host, not in the container: backups of host disks, maintenance, tools installed only on the host. Marten reaches the host over SSH as a dedicated, limited user ([ADR 0004](adr/0004-run-host-scripts-over-ssh.md)). The container never gets the Docker socket or `privileged` mode.
+
+The boundary is the host user's own rights. Anyone who can use the panel can run any command as that user (a host script's `run.command` is an arbitrary command line), and so can any local script, because local scripts can read Marten's private key in `/config/ssh/`. `sudoers` limits only what runs as root. Give the user no more rights than the host scripts need.
 
 This guide sets up:
 
@@ -11,7 +13,7 @@ This guide sets up:
 5. the pinned host key in `known_hosts`,
 6. Marten's settings.
 
-The commands assume a Debian/Ubuntu host, the compose file from the [README](../README.md#installation) in `/srv/marten` (so `./config` there is `/config` in the container), `PUID`/`PGID` `1000` and a host user called `runner`. Adjust names and paths to your setup.
+The commands assume a Debian/Ubuntu host, the compose file from the [README](../README.md#installation) in `/srv/marten` (so `./config` there is `/config` in the container) and a host user called `runner`. As in the README, run them as the non-root user whose ids are `PUID`/`PGID`, so the files you create are readable by the app; `sudo` is used only for system files. Adjust names and paths to your setup.
 
 ## What leaves the container
 
@@ -45,7 +47,6 @@ Marten uses its own key and nothing else: no SSH agent, no passwords, no `~/.ssh
 cd /srv/marten
 mkdir -p config/ssh
 ssh-keygen -t ed25519 -N "" -C marten -f config/ssh/id_ed25519
-sudo chown -R 1000:1000 config/ssh     # PUID:PGID: the app must read the key
 chmod 700 config/ssh
 chmod 600 config/ssh/id_ed25519
 ```
@@ -54,19 +55,29 @@ This creates `config/ssh/id_ed25519` (private key, read by Marten as `/config/ss
 
 ## 3. Authorize the key with restrictions
 
-Find the network the Marten container uses. Its connections arrive at the host with the container's address on that network:
+Pin the subnet of the network the Marten container uses. Its connections arrive at the host with the container's address on that network. Docker picks the subnet from its default pools (ranges in `172.16.0.0/12` and `192.168.0.0/16`) and may pick a different one when the network is recreated, so pin it in `compose.yaml`. Choose a range that no other Docker network and nothing on your LAN uses:
+
+```yaml
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+```
+
+The subnet applies when the network is created, so recreate it with `docker compose down` and `docker compose up -d`. Check it with:
 
 ```sh
 docker network inspect marten_default --format '{{(index .IPAM.Config 0).Subnet}}'
 ```
 
-`marten_default` is the default network of a compose project in a folder called `marten`; `docker network ls` lists yours. The output is something like `172.18.0.0/16`. Docker may choose a different subnet when the network is recreated; to keep it stable, give the network a fixed subnet in the compose file, or use a wider range of Docker's default pools such as `172.16.0.0/12`.
+`marten_default` is the default network of a compose project in a folder called `marten`; `docker network ls` lists yours.
 
 Install the public key for `runner` with the `from=` and `restrict` options:
 
 ```sh
 sudo install -d -m 700 -o runner -g runner /home/runner/.ssh
-printf 'from="172.18.0.0/16",restrict %s\n' "$(cat config/ssh/id_ed25519.pub)" \
+printf 'from="172.30.0.0/24",restrict %s\n' "$(cat config/ssh/id_ed25519.pub)" \
   | sudo tee /home/runner/.ssh/authorized_keys >/dev/null
 sudo chown runner:runner /home/runner/.ssh/authorized_keys
 sudo chmod 600 /home/runner/.ssh/authorized_keys
@@ -75,7 +86,7 @@ sudo chmod 600 /home/runner/.ssh/authorized_keys
 The resulting line looks like this (key shortened):
 
 ```
-from="172.18.0.0/16",restrict ssh-ed25519 AAAAC3Nz...example marten
+from="172.30.0.0/24",restrict ssh-ed25519 AAAAC3Nz...example marten
 ```
 
 - `from="..."`: the key is accepted only from these addresses (comma-separated IPs or CIDR ranges).
@@ -84,7 +95,7 @@ from="172.18.0.0/16",restrict ssh-ed25519 AAAAC3Nz...example marten
 On older OpenSSH versions use the explicit options instead:
 
 ```
-from="172.18.0.0/16",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3Nz...example marten
+from="172.30.0.0/24",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3Nz...example marten
 ```
 
 Do not add `command="..."`: Marten runs `run.command` inside a small wrapper (process group handling) and stops timed-out runs with `kill` over a second channel, so a forced command would break every run.
@@ -135,7 +146,6 @@ The entry must name the host exactly as `SSH_HOST` does, and as `[address]:port`
 ```sh
 cd /srv/marten
 awk '{ print "host.docker.internal", $1, $2 }' /etc/ssh/ssh_host_ed25519_key.pub > config/ssh/known_hosts
-sudo chown 1000:1000 config/ssh/known_hosts
 ```
 
 For a different port, e.g. 2222, write `[host.docker.internal]:2222` as the first field.

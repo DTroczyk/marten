@@ -168,7 +168,7 @@ Types:
 | --- | --- | --- | --- |
 | `text` | single-line text | text | the text |
 | `textarea` | multi-line text | text | the text; line breaks are `\n` |
-| `number` | number | a number (`3`, `2.5`) | integer as written (`-2`); decimals in Python notation (`1e3` → `1000.0`, `2.50` → `2.5`) |
+| `number` | number | a number (`3`, `2.5`) | integer (`-2`); decimals in Python notation (`1e3` → `1000.0`, `2.50` → `2.5`) |
 | `checkbox` | checkbox | `true` or `false` | `true` or `false` |
 | `select` | drop-down list | one of `options` | the chosen option |
 

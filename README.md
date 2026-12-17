@@ -34,21 +34,27 @@ Docker stores the login in `~/.docker/config.json` (or in a credential helper if
 
 ### 2. Create the folders
 
+Run the steps below as the (non-root) user the app will run as: every file you create is then owned by that user and readable by the app. Only creating the base folder needs `sudo`:
+
 ```sh
-mkdir -p /srv/marten && cd /srv/marten   # or any folder you own
+sudo install -d -o "$(id -u)" -g "$(id -g)" /srv/marten   # or any folder you own
+cd /srv/marten
 mkdir -p scripts config data secrets
+chmod 700 config secrets
+id -u; id -g    # use these numbers as PUID and PGID in compose.yaml (step 4)
 ```
 
 Copy [`compose.yaml`](compose.yaml) from this repository (from the tag of the version you install) into `/srv/marten`. The folders become the container's volumes:
 
 | Host folder | In the container | Contents | Owner |
 | --- | --- | --- | --- |
-| `./scripts` | `/scripts` | one folder per script, each with a `script.yaml` ([docs/script-manifest.md](docs/script-manifest.md)) | you; readable by `PUID` |
-| `./config` | `/config` | `secrets.env` (script secrets), `ssh/id_ed25519` and `ssh/known_hosts` (host scripts) | you; readable by `PUID`, not by others |
+| `./scripts` | `/scripts` | one folder per script, each with a `script.yaml` ([docs/script-manifest.md](docs/script-manifest.md)) | you (`PUID`) |
+| `./config` | `/config` | `secrets.env` (script secrets), `ssh/id_ed25519` and `ssh/known_hosts` (host scripts) | you (`PUID`); not readable by others |
 | `./data` | `/data` | database `app.db`, run logs and outputs, uv cache | the app (ownership set to `PUID:PGID` at start) |
-| `./secrets` | `/run/secrets` | the password hash and the session key (Docker secrets) | readable by `PUID` |
 
-**`PUID` and `PGID`** (default `1000`) are the user and group ids the app runs as; the container never runs the app as root. Set them to the owner of the folders above (`id -u`, `id -g`). Local scripts run as this user too, so they can read `/config` and `/data`.
+`./secrets` is not a volume: Compose mounts each file listed under `secrets:` in `compose.yaml` on its own, as `/run/secrets/<secret name>` (e.g. `./secrets/password_hash` becomes `/run/secrets/marten_password_hash`). The files keep their owner and mode from the host, so they must be readable by `PUID`.
+
+**`PUID` and `PGID`** (default `1000`) are the user and group ids the app runs as; the container never runs the app as root. Set them to your own ids printed above, so the app can read what you create. Local scripts run as this user too, so they can read `/config` and `/data`.
 
 ### 3. Create the password hash and the session key
 
