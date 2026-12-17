@@ -17,7 +17,8 @@ This guide describes every field. The authoritative definition is the model in [
 
 - The script id is the folder name. It may contain only lowercase letters, digits, `-` and `_`; a folder with any other name is listed with an error and cannot be run.
 - Folders without a `script.yaml` are ignored.
-- `script.yaml` must be UTF-8 and at most 256 KiB.
+- `script.yaml` must be UTF-8 and at most 256 KiB. YAML anchors and aliases work, but with every alias expanded the file may hold at most 200,000 values (more than any file without aliases can), which stops "alias bombs".
+- Only the first 50 validation errors of a manifest are listed, followed by how many more there are.
 - Changes are picked up without a restart: the scripts folder is checked every few seconds, and a new, changed or removed manifest (or a changed local command file) reloads the script list.
 - An invalid manifest never stops the app. The script is listed with its validation errors (each naming the field, e.g. `params.0.name`) and cannot be run or scheduled until it is fixed.
 
