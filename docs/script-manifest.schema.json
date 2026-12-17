@@ -457,7 +457,7 @@
       "type": "string"
     },
     "secrets": {
-      "description": "Names of keys from `secrets.env` to pass to the script.",
+      "description": "Names of keys from `secrets.env` to pass to the script; local scripts only (v1).",
       "items": {
         "pattern": "^[A-Z_][A-Z0-9_]*$",
         "type": "string"
