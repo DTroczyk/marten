@@ -1,26 +1,37 @@
 """Command line entry point: ``python -m marten serve``, ``healthcheck`` and ``hash-password``."""
 
 import argparse
+import contextlib
 import getpass
 import logging
+import socket
 import sys
 import urllib.error
 import urllib.request
 from collections.abc import Sequence
 
 import uvicorn
+from fastapi import FastAPI
 
 from marten.auth.passwords import hash_password
 from marten.config import ConfigurationError, Settings, load_settings
 from marten.logging_setup import configure_logging
-from marten.main import create_app
+from marten.main import begin_shutdown, create_app
 
 EXIT_CONFIGURATION_ERROR = 2
 EXIT_UNHEALTHY = 1
 EXIT_INVALID_INPUT = 1
+EXIT_STARTUP_FAILURE = 3
+"""As uvicorn exits when the server cannot start."""
 DEFAULT_PORT = 8000
 HEALTHCHECK_TIMEOUT_SECONDS = 5
 HTTP_OK = 200
+GRACEFUL_SHUTDOWN_TIMEOUT = 2
+"""Seconds the server waits for open requests at shutdown before it cancels them.
+
+Live-log streams end at once (:func:`~marten.main.begin_shutdown`); this bounds any other
+request, so the active runs are interrupted well within Docker's stop timeout.
+"""
 
 logger = logging.getLogger("marten")
 
@@ -45,6 +56,22 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+class _Server(uvicorn.Server):
+    """A uvicorn server that tells the app when shutdown starts (see :func:`begin_shutdown`).
+
+    uvicorn waits for open connections before it runs the lifespan shutdown, so the app has
+    to end its long-lived responses as soon as the server stops accepting connections.
+    """
+
+    def __init__(self, config: uvicorn.Config, app: FastAPI) -> None:
+        super().__init__(config)
+        self._app = app
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        begin_shutdown(self._app)
+        await super().shutdown(sockets)
+
+
 def _serve(args: argparse.Namespace, settings: Settings) -> int:
     # uvicorn would rewrite the client address and scheme from X-Forwarded-* of peers in its
     # own FORWARDED_ALLOW_IPS (127.0.0.1 by default); Marten applies TRUSTED_PROXIES itself.
@@ -58,16 +85,24 @@ def _serve(args: argparse.Namespace, settings: Settings) -> int:
             reload=True,
             log_config=None,
             proxy_headers=False,
+            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT,
         )
-    else:
-        uvicorn.run(
-            create_app(settings),
-            host=args.host,
-            port=args.port,
-            log_config=None,
-            proxy_headers=False,
-        )
-    return 0
+        return 0
+    app = create_app(settings)
+    config = uvicorn.Config(
+        app,
+        host=args.host,
+        port=args.port,
+        log_config=None,
+        proxy_headers=False,
+        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT,
+    )
+    server = _Server(config, app)
+    # Like uvicorn.run: Ctrl+C ends the server quietly; SIGTERM is raised again after the
+    # graceful shutdown, so the process ends as killed by it.
+    with contextlib.suppress(KeyboardInterrupt):
+        server.run()
+    return 0 if server.started else EXIT_STARTUP_FAILURE
 
 
 def _healthcheck(args: argparse.Namespace, settings: Settings) -> int:
