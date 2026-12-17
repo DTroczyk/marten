@@ -20,7 +20,8 @@ services:
       UV_CACHE_DIR: /repo/.uv-cache
       UV_PROJECT_ENVIRONMENT: /tmp/venv
       UV_LINK_MODE: copy
-      COVERAGE_FILE: /tmp/.coverage
+      # In the repository, so CI can combine it with the coverage of the other tests.
+      COVERAGE_FILE: /repo/.coverage.ssh
       MARTEN_TEST_SSH_HOST: sshd
       MARTEN_TEST_SSH_SHARED: /shared
     volumes:

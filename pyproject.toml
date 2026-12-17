@@ -94,6 +94,9 @@ source = ["marten"]
 branch = true
 # SQLAlchemy runs async database calls in greenlets; measure code that runs there too.
 concurrency = ["thread", "greenlet"]
+# Paths relative to the repository, so the data of the SSH job (run in a container with the
+# repository at /repo) combines with the data of the pytest job in CI.
+relative_files = true
 
 [tool.coverage.report]
 show_missing = true
