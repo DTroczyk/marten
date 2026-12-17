@@ -24,6 +24,15 @@ _PUBLIC_ATTRIBUTE = "__marten_public__"
 _SESSION_CSRF_ATTRIBUTE = "__marten_session_csrf__"
 CSRF_ERROR_DETAIL = "CSRF token missing or invalid"
 
+# Public forms (login, language) are posted by anonymous clients, and FastAPI parses form
+# fields before any dependency runs: neither authentication nor the login rate limit can stop
+# a large body. Their routes cap the body (413 on a larger Content-Length, or as soon as more
+# has been read) and the form. The login form holds a CSRF token, a password and ``next``: at
+# most 2048 characters, up to 12 bytes each when percent-encoded as UTF-8. 32 KiB fits that,
+# a long password and multipart framing.
+PUBLIC_FORM_MAX_BODY_BYTES = 32 * 1024
+PUBLIC_FORM_MAX_FIELDS = 8
+
 
 def public[EndpointT: Callable[..., Any]](endpoint: EndpointT) -> EndpointT:
     """Mark a route endpoint as reachable without authentication; put it below ``@router.get``."""
