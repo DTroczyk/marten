@@ -19,7 +19,7 @@ The first release: a working panel for running scripts on one server.
 - **Events** through a dispatcher with pluggable sinks, Seq first ([docs/event-sinks.md](docs/event-sinks.md)).
 - **Single-user login** with an argon2 password hash, signed session cookies, CSRF protection, login rate limiting and a size cap on public form posts; `BASE_PATH` and `TRUSTED_PROXIES` for reverse proxies.
 - **English and Polish UI** through gettext catalogs; dates and numbers formatted for the active language.
-- **SQLite database** migrated automatically at startup with Alembic.
+- **SQLite database** migrated automatically at startup with Alembic; on shutdown, runs that have ended finish deleting old runs before the database is closed.
 - **Container image** on GHCR (`ghcr.io/dtroczyk/marten:0.1.0`, `0.1`, `latest`), non-root with `PUID`/`PGID`, Docker secrets through `<NAME>_FILE`, a `/health` endpoint for health checks and `marten hash-password` to create the password hash ([ADR 0009](docs/adr/0009-image-distribution.md)). Installation: [README](README.md#installation).
 
 [Unreleased]: https://github.com/DTroczyk/marten/compare/v0.1.0...HEAD
