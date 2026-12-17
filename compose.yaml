@@ -1,5 +1,7 @@
 # Production example. Copy it next to your data, adjust the values and run `docker compose up -d`.
-# `latest` is the newest stable release (from v0.1.0); `beta` is the newest pre-release (see README).
+# Installation steps: README.md#installation. Host scripts over SSH: docs/host-ssh-setup.md.
+# `latest` is the newest stable release (from v0.1.0); pin a version such as `0.1.0` to upgrade
+# deliberately. `beta` is the newest pre-release (see README).
 services:
   marten:
     image: ghcr.io/dtroczyk/marten:latest
@@ -24,6 +26,9 @@ services:
       # Host scripts over SSH (key and known_hosts in ./config/ssh/):
       # SSH_HOST: host.docker.internal
       # SSH_USER: runner
+    # Needed on Linux for SSH_HOST: host.docker.internal.
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
     secrets:
       - marten_password_hash
       - marten_secret_key
@@ -34,6 +39,6 @@ services:
 
 secrets:
   marten_password_hash:
-    file: ./secrets/password_hash   # output of `python -m marten hash-password`
+    file: ./secrets/password_hash   # output of `marten hash-password` (see README)
   marten_secret_key:
     file: ./secrets/secret_key      # e.g. `openssl rand -hex 32`
