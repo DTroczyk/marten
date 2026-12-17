@@ -5,6 +5,7 @@ runs; an open stream must not hold that up (issue #101).
 """
 
 import asyncio
+import contextlib
 import os
 import signal
 import socket
@@ -75,10 +76,27 @@ async def serving(tmp_path: Path) -> AsyncIterator[tuple[asyncio.subprocess.Proc
     )
     try:
         yield server, f"http://127.0.0.1:{port}"
+    except BaseException as exc:
+        await stopped(server)
+        assert server.stdout is not None
+        output = (await server.stdout.read()).decode(errors="replace")
+        exc.add_note(f"server output:\n{output}")
+        raise
     finally:
-        if server.returncode is None:
-            server.kill()
-            await server.wait()
+        await stopped(server)
+
+
+async def stopped(server: asyncio.subprocess.Process) -> None:
+    """Kill ``server`` unless it has exited already, and reap it."""
+    if server.returncode is None:
+        server.kill()
+    await server.wait()
+
+
+def kill_group(pid_file: Path) -> None:
+    """Kill the process group of the test script, in case the test failed before the stop."""
+    with contextlib.suppress(FileNotFoundError, ValueError, ProcessLookupError):
+        os.killpg(int(pid_file.read_text()), signal.SIGKILL)
 
 
 async def run_row(data_dir: Path, run_id: int) -> Run:
@@ -96,13 +114,24 @@ async def test_stop_with_an_open_stream_interrupts_the_run_gracefully(tmp_path: 
     for name in ("scripts", "data", "config"):
         (tmp_path / name).mkdir()
     marker = tmp_path / "terminated"
+    pid_file = tmp_path / "script.pid"
     add_script(
         tmp_path / "scripts",
         "long",
+        f"echo $$ > {pid_file}\n"
         f"trap 'echo SIGTERM > {marker}; exit 0' TERM\n"
         "echo started\n"
-        "while true; do sleep 0.1; done\n",
+        # Bounded, so that a failed test cannot leave it running for long.
+        "for i in $(seq 300); do sleep 0.1; done\n",
     )
+    try:
+        await stop_with_an_open_stream(tmp_path, marker)
+    finally:
+        kill_group(pid_file)
+
+
+async def stop_with_an_open_stream(tmp_path: Path, marker: Path) -> None:
+    """Open a run's live log, stop the server and check the run was interrupted gracefully."""
     async with (
         serving(tmp_path) as (server, base_url),
         httpx.AsyncClient(base_url=base_url, timeout=10) as client,
@@ -130,7 +159,7 @@ async def test_stop_with_an_open_stream_interrupts_the_run_gracefully(tmp_path: 
     assert server.returncode == -signal.SIGTERM, output
     assert "Interrupting 1 active run(s) for shutdown" in output
     assert "timeout graceful shutdown exceeded" not in output
-    assert marker.read_text() == "SIGTERM\n"
+    assert await asyncio.to_thread(marker.read_text) == "SIGTERM\n"
     run = await run_row(tmp_path / "data", run_id)
     assert run.status is RunStatus.INTERRUPTED
     assert run.finished_at is not None

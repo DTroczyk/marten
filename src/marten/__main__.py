@@ -77,6 +77,8 @@ def _serve(args: argparse.Namespace, settings: Settings) -> int:
     # own FORWARDED_ALLOW_IPS (127.0.0.1 by default); Marten applies TRUSTED_PROXIES itself.
     logger.info("Starting Marten on %s:%d%s", args.host, args.port, settings.base_path or "/")
     if args.reload:
+        # Development only: open live-log streams are not told about the shutdown here, so
+        # the bounded graceful shutdown alone ends them.
         uvicorn.run(
             "marten.main:create_app",
             factory=True,
