@@ -4,6 +4,10 @@ All notable changes to Marten are documented in this file. The format is based o
 
 ## [Unreleased]
 
+### Fixed
+
+- A `script.yaml` with an impossible date, an integer with more than 4300 digits, a huge `timeout` or a YAML alias bomb no longer stops discovery or startup: the script is listed with an error. A huge `SESSION_MAX_AGE` is a normal configuration error, and a script list reload that fails is retried on the next check ([#103](https://github.com/DTroczyk/marten/issues/103)).
+
 ## [0.1.0] - 2026-12-17
 
 The first release: a working panel for running scripts on one server.

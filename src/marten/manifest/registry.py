@@ -70,14 +70,21 @@ class ManifestRegistry:
         """Scan the scripts folder again and notify subscribers.
 
         The signature is taken before the scan: a change made during the scan causes one
-        more reload instead of being missed, and a scan that fails is not retried until
-        something changes.
+        more reload instead of being missed. A scan that fails keeps the previous signature,
+        so the next check retries it instead of keeping a stale script list.
         """
         async with self._lock:
-            self._signature = await asyncio.to_thread(
-                scan_signature, self._scripts_dir, _watched_files(self._entries)
-            )
-            entries = await asyncio.to_thread(discover_scripts, self._scripts_dir, self._host_names)
+            previous = self._signature
+            try:
+                self._signature = await asyncio.to_thread(
+                    scan_signature, self._scripts_dir, _watched_files(self._entries)
+                )
+                entries = await asyncio.to_thread(
+                    discover_scripts, self._scripts_dir, self._host_names
+                )
+            except BaseException:
+                self._signature = previous
+                raise
             self._entries = tuple(entries)
             # Command files watched for the first time: the scan only checked they exist.
             self._signature = await asyncio.to_thread(

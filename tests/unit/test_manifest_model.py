@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from marten.manifest.model import (
+    MAX_REPORTED_ERRORS,
     InvalidManifestError,
     ManifestError,
     ScriptManifest,
@@ -154,6 +155,7 @@ def test_local_command_in_subfolder(script_dir: Path) -> None:
         (minimal(timeout="1.5h"), "timeout", "invalid duration"),
         (minimal(timeout="0s"), "timeout", "invalid duration"),
         (minimal(timeout="1h30m"), "timeout", "invalid duration"),
+        (minimal(timeout="99999999999999d"), "timeout", "duration is too long"),
         (minimal(timeout=3600), "timeout", "must be a duration"),
         (minimal(keep_runs=0), "keep_runs", "greater than or equal to 1"),
         (minimal(keep_runs=101), "keep_runs", "less than or equal to 100"),
@@ -350,3 +352,11 @@ def test_model_requires_validation_context() -> None:
 
 def test_leap_day_cron_is_valid(script_dir: Path) -> None:
     assert load(minimal(schedule={"cron": "0 0 29 2 *"}), script_dir).schedule.cron
+
+
+def test_reported_errors_are_capped(script_dir: Path) -> None:
+    errors = errors_of(
+        minimal(**{f"field{i}": 1 for i in range(MAX_REPORTED_ERRORS + 7)}), script_dir
+    )
+    assert len(errors) == MAX_REPORTED_ERRORS + 1
+    assert errors[-1] == ManifestError("", "... and 7 more")

@@ -2,12 +2,16 @@
 
 import logging
 import os
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from marten.manifest import discovery
 from marten.manifest.discovery import (
     MAX_MANIFEST_BYTES,
+    MAX_MANIFEST_NODES,
     ScriptEntry,
     discover_scripts,
     extend_signature,
@@ -260,3 +264,109 @@ def test_load_script_reports_os_errors(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr("marten.manifest.discovery._load_folder", denied)
     entry = load_script(tmp_path, HOSTS, tmp_path)
     assert messages(entry) == "cannot read the script folder: Permission denied"
+
+
+@pytest.mark.parametrize(
+    ("value", "line"),
+    [("2023-02-29", 1), ("9" * 5000, 1)],
+    ids=["impossible-date", "int-over-4300-digits"],
+)
+def test_unconvertible_value_is_reported_with_its_position(
+    tmp_path: Path, value: str, line: int
+) -> None:
+    add_script(tmp_path, "bad", f"description: {value}\n" + VALID)
+    add_script(tmp_path, "good", VALID)
+    scripts = by_id(discover_scripts(tmp_path, HOSTS))
+    assert scripts["good"].valid
+    assert messages(scripts["bad"]).startswith(f"invalid YAML at line {line}, column 14:")
+    assert "value cannot be converted" in messages(scripts["bad"])
+
+
+def test_huge_timeout_is_a_validation_error(tmp_path: Path) -> None:
+    add_script(tmp_path, "demo", VALID + "timeout: 99999999999999d\n")
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    assert messages(entry) == "timeout: duration is too long; the maximum is 999999999d"
+
+
+def alias_bomb(keys: int, copies: int) -> str:
+    """A small manifest whose params alias one text param with ``keys`` unknown fields.
+
+    Each copy reports every unknown field: without a limit, 2000 x 2000 gives 4 million
+    validation errors (27 s and 5.8 GiB of memory, measured before the fix).
+    """
+    fields = "type: text, name: p, label: P, " + ", ".join(f"k{i}: 0" for i in range(keys))
+    return VALID + f"x-base: &a {{{fields}}}\nparams: [{', '.join(['*a'] * copies)}]\n"
+
+
+def test_alias_bomb_is_rejected_quickly(tmp_path: Path) -> None:
+    manifest = alias_bomb(2000, 2000)
+    assert len(manifest.encode()) < 32 * 1024
+    add_script(tmp_path, "bomb", manifest)
+    started = time.perf_counter()
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    elapsed = time.perf_counter() - started
+    assert messages(entry) == "script.yaml has more than 400,000 YAML nodes with aliases expanded"
+    assert elapsed < 10, f"took {elapsed:.1f}s"
+
+
+def test_aliases_within_the_limit_are_fine(tmp_path: Path) -> None:
+    param = "{name: p, label: P, type: text}"
+    add_script(tmp_path, "demo", VALID + f"x: &p {param}\nparams: [*p]\n")
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    assert messages(entry) == "x: unknown field"
+
+
+def test_node_limit_is_above_the_densest_alias_free_file() -> None:
+    assert 2 * MAX_MANIFEST_NODES > 3 * MAX_MANIFEST_BYTES  # at most 1.5 nodes per byte
+
+
+@pytest.mark.parametrize(
+    ("item", "nodes_per_byte"),
+    [("?", 1.5), ("a", 1.0)],
+    ids=["flow-seq-of-empty-pairs", "flow-map-of-bare-keys"],
+)
+def test_alias_free_file_at_the_byte_cap_passes_the_node_check(
+    tmp_path: Path, item: str, nodes_per_byte: float
+) -> None:
+    open_, close = ("[", "]") if item == "?" else ("{", "}")
+    head = VALID + f"x: {open_}"
+    count = (MAX_MANIFEST_BYTES - len(head) - 2) // 2
+    manifest = head + ",".join([item] * count) + close + "\n"
+    manifest += " " * (MAX_MANIFEST_BYTES - len(manifest))  # exactly at the byte cap
+    assert len(manifest.encode()) == MAX_MANIFEST_BYTES
+    nodes = 1 + 2 * count if item == "a" else 1 + 3 * count
+    assert nodes > MAX_MANIFEST_BYTES * nodes_per_byte * 0.99
+    add_script(tmp_path, "dense", manifest)
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    assert messages(entry) == "x: unknown field"
+
+
+def test_recursive_alias_is_reported(tmp_path: Path) -> None:
+    add_script(tmp_path, "demo", VALID + "x: &a [1, *a]\n")
+    [entry] = discover_scripts(tmp_path, HOSTS)
+    assert messages(entry) == "invalid YAML: an alias refers to a node that contains it"
+
+
+def test_unexpected_error_in_one_script_does_not_break_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    add_script(tmp_path, "bad", VALID)
+    add_script(tmp_path, "good", VALID)
+    real_load_folder = discovery._load_folder
+    secret = "token=" + "s3cr3t"  # built at run time, so the traceback source line lacks it
+
+    def explode(folder: Path, *args: Any) -> ScriptEntry:
+        if folder.name == "bad":
+            raise KeyError(secret)
+        return real_load_folder(folder, *args)
+
+    monkeypatch.setattr(discovery, "_load_folder", explode)
+    with caplog.at_level(logging.ERROR, logger="marten.manifest.discovery"):
+        scripts = by_id(discover_scripts(tmp_path, HOSTS))
+    assert scripts["good"].valid
+    assert messages(scripts["bad"]) == (
+        "cannot load the script: unexpected error (details in the app log)"
+    )
+    assert "Loading script bad failed with KeyError" in caplog.text
+    assert "in explode" in caplog.text
+    assert "s3cr3t" not in caplog.text
