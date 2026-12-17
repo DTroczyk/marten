@@ -8,6 +8,8 @@ import pytest
 
 from marten.config import ConfigurationError
 from marten.web.i18n import LANGUAGE_COOKIE
+from marten.web.security import PUBLIC_FORM_MAX_BODY_BYTES
+from marten.web.urls import MAX_REDIRECT_LENGTH
 from tests.integration.test_auth import (
     PASSWORD_HASH,
     WRONG_PASSWORD,
@@ -123,6 +125,22 @@ async def test_switcher_is_on_the_login_page(lang_env: pytest.MonkeyPatch) -> No
     assert 'name="next" value="/login?next=%2Fruns"' in response.text
     assert re.search(r'name="language" value="pl"\s+lang="pl">Polski</button>', response.text)
     assert 'aria-current="true"' in response.text
+
+
+async def test_switcher_leaves_out_a_path_too_long_to_return_to(
+    lang_env: pytest.MonkeyPatch,
+) -> None:
+    async with running(new_app()) as client:
+        fits = await client.get("/login", params={"q": "x" * (MAX_REDIRECT_LENGTH - 10)})
+        page = await client.get("/login", params={"q": "x" * PUBLIC_FORM_MAX_BODY_BYTES})
+        switcher = page.text.partition("<footer")[2]
+        # The switcher form stays within the body cap of public forms and still works.
+        data = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', switcher))
+        response = await client.post("/language", data={**data, "language": "pl"})
+    assert 'name="next" value="/login?q=xxx' in fits.text
+    assert 'name="next" value=""' in switcher
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
 
 
 async def test_switcher_works_on_the_login_page_without_signing_in(

@@ -11,7 +11,7 @@ from starlette.templating import Jinja2Templates
 from marten.auth.sessions import SessionData, SessionManager
 from marten.web.formatting import install_formatting
 from marten.web.i18n import I18n, install_translations
-from marten.web.urls import url_path
+from marten.web.urls import MAX_REDIRECT_LENGTH, url_path
 
 WEB_DIR = Path(__file__).parent
 TEMPLATES_DIR = WEB_DIR / "templates"
@@ -41,9 +41,14 @@ def create_templates() -> Jinja2Templates:
 
 
 def _current_path(request: Request) -> str:
-    """The path and query of the request, where the language switcher returns to."""
+    """The path and query of the request, where the language switcher returns to.
+
+    Empty when longer than a redirect target may be: the switcher would not follow it, and
+    the form must stay within the body cap of public forms.
+    """
     query = f"?{request.url.query}" if request.url.query else ""
-    return f"{request.url.path}{query}"
+    path = f"{request.url.path}{query}"
+    return path if len(path) <= MAX_REDIRECT_LENGTH else ""
 
 
 def render(
