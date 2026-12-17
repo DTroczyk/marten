@@ -54,7 +54,7 @@ Copy [`compose.yaml`](compose.yaml) from this repository (from the tag of the ve
 
 `./secrets` is not a volume: Compose mounts each file listed under `secrets:` in `compose.yaml` on its own, as `/run/secrets/<secret name>` (e.g. `./secrets/password_hash` becomes `/run/secrets/marten_password_hash`). The files keep their owner and mode from the host, so they must be readable by `PUID`.
 
-**`PUID` and `PGID`** (default `1000`) are the user and group ids the app runs as; the container never runs the app as root. Set them to your own ids printed above, so the app can read what you create. Local scripts run as this user too, so they can read `/config` and `/data`.
+**`PUID` and `PGID`** (default `1000`) are the user and group ids the app runs as; the container never runs the app as root. They must be positive decimal numbers (leading zeros are accepted); 0 or a value out of range stops the container. The app runs with `PGID` as its only group, without supplementary groups. Set them to your own ids printed above, so the app can read what you create. Local scripts run as this user too, so they can read `/config` and `/data`.
 
 ### 3. Create the password hash and the session key
 
