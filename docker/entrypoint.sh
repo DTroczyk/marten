@@ -36,7 +36,11 @@ normalise_id() {
     echo "$value"
 }
 
+# Started with an explicit non-root user: run as is, but never with the root group.
 if [ "$(id -u)" != "0" ]; then
+    if [ "$(id -g)" = "0" ]; then
+        fail "refusing to run the app with the root group (started as $(id -u):0); set a non-zero group in the container user"
+    fi
     exec "$@"
 fi
 
@@ -62,4 +66,4 @@ if [ "$(stat -c %u:%g /data)" != "$PUID:$PGID" ]; then
     chown -R "$PUID:$PGID" /data
 fi
 
-exec setpriv --reuid="$PUID" --regid="$PGID" --init-groups --no-new-privs -- "$@"
+exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups --no-new-privs -- "$@"

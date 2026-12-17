@@ -61,12 +61,22 @@ check "PUID 000 and PGID 000 are refused" "refused" "$(refusal "$ROOT_REFUSED" -
 check "PGID 00 is refused" "refused" "$(refusal "$ROOT_REFUSED" -e PGID=00)"
 check "non-numeric PUID is refused" "refused" "$(refusal 'must be a decimal number' -e PUID=1e3)"
 check "negative PGID is refused" "refused" "$(refusal 'must be a decimal number' -e PGID=-1)"
+check "PUID with a space is refused" "refused" "$(refusal 'must be a decimal number' -e 'PUID= 1000')"
+check "PGID with a newline is refused" "refused" "$(refusal 'must be a decimal number' -e "PGID=1000
+")"
+check "PUID with non-ASCII digits is refused" "refused" "$(refusal 'must be a decimal number' -e 'PUID=١٠٠٠')"
+check "explicit user with the root group is refused" "refused" \
+    "$(refusal 'refusing to run the app with the root group' --user 1000:0)"
 check "PUID above the uid range is refused" "refused" "$(refusal 'out of range' -e PUID=4294967295)"
 check "PUID that would wrap to 0 is refused" "refused" \
     "$(refusal 'out of range' -e PUID=18446744073709551616)"
 
 check "PUID/PGID with leading zeros are normalised" "1000:1234" \
     "$(run -e PUID=01000 -e PGID=0001234 "$IMAGE" sh -c 'echo "$(id -u):$(id -g)"')"
+
+# uid 33 is www-data in the base image; its supplementary groups must not be inherited.
+check "the app has PGID as its only group" "33:2345:2345" \
+    "$(run -e PUID=33 -e PGID=2345 "$IMAGE" sh -c 'echo "$(id -u):$(id -g):$(id -G)"')"
 
 # /data already matches the normalised ids, so the entrypoint must not chown it again.
 check "leading zeros do not trigger a chown of /data" "4321" \
