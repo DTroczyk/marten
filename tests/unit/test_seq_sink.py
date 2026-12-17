@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from marten.config import load_settings
+from marten.events.dispatcher import EventDispatcher
 from marten.events.model import (
     Event,
     EventLevel,
@@ -256,3 +257,115 @@ async def test_sink_posts_one_request_per_body() -> None:
     await sink.send([login_failed("::1"), login_failed("::2")])
     await sink.aclose()
     assert [len(lines(request)) for request in requests] == [1, 1]
+
+
+@pytest.mark.parametrize("status", [200, 201, 202, 204])
+async def test_any_2xx_counts_as_delivered(status: int, caplog: pytest.LogCaptureFixture) -> None:
+    _, sink, _ = recording(status)
+    with caplog.at_level(logging.DEBUG, logger="marten.events"):
+        await sink.send([login_failed("::1")])
+    await sink.aclose()
+    assert [r for r in caplog.records if r.name.startswith("marten")] == []
+
+
+def redirecting(status: int, location: str | None) -> tuple[list[httpx.Request], SeqSink]:
+    """Requests seen and a sink (with API key) whose Seq answers a redirect to ``location``."""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        headers = {"Location": location} if location is not None else {}
+        return httpx.Response(status, headers=headers)
+
+    return requests, sink_with(handler, api_key=API_KEY)
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+async def test_redirect_is_not_delivered_and_names_the_target(status: int) -> None:
+    requests, sink = redirecting(status, "https://user:pw@seq.example:8443/api/events/raw?clef")
+    with pytest.raises(SinkUnavailableError) as raised:
+        await sink.send([login_failed("::1")])
+    await sink.aclose()
+    assert len(requests) == 1
+    assert str(raised.value) == (
+        f"Seq answered HTTP {status} redirecting to https://seq.example:8443; "
+        "check SEQ_URL (redirects are not followed)"
+    )
+
+
+async def test_relative_redirect_names_the_configured_origin() -> None:
+    _, sink = redirecting(301, "/elsewhere")
+    with pytest.raises(SinkUnavailableError, match="redirecting to http://seq:5341; check"):
+        await sink.send([login_failed("::1")])
+    await sink.aclose()
+
+
+@pytest.mark.parametrize("location", [None, ""])
+async def test_redirect_without_usable_location_still_points_at_seq_url(
+    location: str | None,
+) -> None:
+    _, sink = redirecting(302, location)
+    with pytest.raises(SinkUnavailableError) as raised:
+        await sink.send([login_failed("::1")])
+    await sink.aclose()
+    assert str(raised.value) == "Seq answered HTTP 302; check SEQ_URL (redirects are not followed)"
+
+
+@pytest.mark.parametrize("status", [100, 103, 600])
+async def test_unexpected_status_is_not_delivered(status: int) -> None:
+    _, sink, _ = recording(status)
+    with pytest.raises(SinkUnavailableError) as raised:
+        await sink.send([login_failed("::1")])
+    await sink.aclose()
+    assert str(raised.value) == f"Seq answered HTTP {status}"
+
+
+async def test_redirect_is_not_followed_by_a_real_client() -> None:
+    received: list[bytes] = []
+    status_line = b"301 Moved Permanently\r\nLocation: https://seq.example/api/events/raw?clef"
+    async with fake_seq(received, status_line) as port:
+        sink = SeqSink(f"http://127.0.0.1:{port}", API_KEY)
+        with pytest.raises(SinkUnavailableError, match=r"301 redirecting to https://seq\.example"):
+            await sink.send([login_failed("::1")])
+        await sink.aclose()
+    assert len(received) == 1
+
+
+async def test_redirected_events_stay_buffered_until_seq_url_is_fixed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    answers = [301, 301, 201]
+    delivered: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        status = answers.pop(0) if len(answers) > 1 else answers[0]
+        if status == 201:
+            delivered.append(request)
+        return httpx.Response(status, headers={"Location": "https://seq.example/"})
+
+    sink = sink_with(handler, api_key=API_KEY)
+    dispatcher = EventDispatcher([sink], interval=0.01, max_backoff=0.02, close_timeout=0.5)
+    with caplog.at_level(logging.WARNING, logger="marten.events"):
+        dispatcher.start()
+        dispatcher.emit(login_failed("::1"))
+        for _ in range(400):
+            if delivered:
+                break
+            await asyncio.sleep(0.005)
+        await dispatcher.aclose()
+    (request,) = delivered
+    assert len(lines(request)) == 1
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [
+        "Event sink seq unavailable (Seq answered HTTP 301 redirecting to https://seq.example; "
+        "check SEQ_URL (redirects are not followed)); retrying with backoff"
+    ]
+    assert API_KEY not in caplog.text
+
+
+async def test_malformed_redirect_location_is_not_delivered() -> None:
+    _, sink = redirecting(302, "mailto:ops@example.com")
+    with pytest.raises(SinkUnavailableError) as raised:
+        await sink.send([login_failed("::1")])
+    await sink.aclose()
+    assert str(raised.value) == "Seq answered a redirect to an invalid URL; check SEQ_URL"
