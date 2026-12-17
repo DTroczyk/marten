@@ -287,7 +287,7 @@ NAS_PASSWORD='example-only'
 - Names that Marten sets itself are refused: `TZ`, `UV_CACHE_DIR`, `UV_PYTHON_DOWNLOADS` and anything starting with `RUN_` or `PARAM_`.
 - Values shorter than 4 characters cannot be masked, so a run with such a secret is refused.
 
-**Secrets are for local scripts only.** In v1 host runs receive no secrets: only `RUN_ID`, `RUN_TRIGGER` and the `PARAM_*` variables are sent to the host. Do not list secrets in a host script's manifest; keep the credentials a host script needs on the host itself.
+**Secrets are for local scripts only.** In v1 host runs receive no secrets: only `RUN_ID`, `RUN_TRIGGER` and the `PARAM_*` variables are sent to the host. A host script with a non-empty `secrets` list is invalid ([ADR 0010](adr/0010-no-secrets-for-host-scripts-in-v1.md)); keep the credentials a host script needs on the host itself.
 
 ### `notify`
 

@@ -32,3 +32,13 @@ Private GHCR images were considered for pre-releases and rejected: the source is
 - The first image is `v0.1.0`, the first version the maintainer deploys on their server. Pre-releases with the `beta` tag start with the 0.2.0 cycle. Until `v0.1.0`, development builds are tested locally with `make dev` or `make image`.
 - `beta` can lag behind `latest` after a stable release; users who want stability use `latest` or a version tag.
 - From 1.0, the release workflow needs Docker Hub credentials as repository secrets: an access token, not the password.
+
+## Amendment (2026-12-17): package visibility
+
+The context above rejected private GHCR images as a plan. In practice, a new GHCR package starts private, and the maintainer's server can already pull private packages with a `read:packages` token. Making the `marten` package public is therefore **optional**, not a release step:
+
+- the release workflow publishes the same tags whether the package is public or private;
+- while it is private, every host that pulls it logs in once with `docker login ghcr.io` and a personal access token (classic) with only `read:packages`, as the README describes;
+- the maintainer may make it public in the package settings at any time; this needs no change in the repository.
+
+The 500 MB storage limit for private packages still applies, so old private versions may need pruning until the package is public.

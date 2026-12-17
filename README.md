@@ -8,14 +8,14 @@
 <p align="center">
   <a href="https://github.com/DTroczyk/marten/actions/workflows/ci.yml"><img src="https://github.com/DTroczyk/marten/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="License: AGPL-3.0"></a>
-  <img src="https://img.shields.io/badge/status-pre--release-orange" alt="Status: pre-release">
+  <img src="https://img.shields.io/badge/status-early-yellow" alt="Status: early">
 </p>
 
 **Marten** is a lightweight, self-hosted web panel for running your Python and shell scripts: by hand with parameters, on a cron schedule or once at a given time. Scripts run inside the container or on the Docker host over SSH. Every run keeps its log in the panel and can be reported to your central logging system (Seq first, more to come). It works well on a phone, speaks English and Polish, and fits into existing setups: reverse proxy subpaths, Docker secrets, `PUID`/`PGID`.
 
 ## Status
 
-**Pre-release.** Marten is under active development towards v0.1.0 and not ready for use yet. Follow the [roadmap](docs/roadmap.md) and the [milestones](https://github.com/DTroczyk/marten/milestones).
+**Early.** v0.1.0 is the first release: it covers running scripts by hand, on a schedule and once, locally and on the host over SSH, with run history, live logs and Seq events. Expect changes before 1.0; see the [changelog](CHANGELOG.md), and follow the [roadmap](docs/roadmap.md) and the [milestones](https://github.com/DTroczyk/marten/milestones).
 
 ## Installation
 
@@ -83,7 +83,7 @@ Changing the session key logs every session out.
 
 The example sets the essentials: `TZ` (used for cron schedules and display), `PUID`/`PGID`, and the secrets as `APP_PASSWORD_HASH_FILE` and `APP_SECRET_KEY_FILE`. Every secret setting (`APP_PASSWORD_HASH`, `APP_SECRET_KEY`, `SEQ_API_KEY`) can be given either directly or as `<NAME>_FILE` with the path of a file holding it; setting both is an error.
 
-- **Image tag**: the example uses `latest`; replace it with a version such as `0.1.0` to upgrade only when you decide to.
+- **Image tag**: the example pins a version such as `0.1.0`, so you upgrade only when you decide to; `latest` follows the newest stable release.
 - **Port**: the panel listens on port 8000. Publish it only on a trusted network, e.g. `"192.168.1.10:8000:8000"` to bind one LAN address.
 - **Reverse proxy** (optional): to serve the panel under a subpath, set `BASE_PATH`, e.g. `/marten`; every route including `/health` lives under it, and the proxy forwards the path unchanged (no prefix stripping). Set `TRUSTED_PROXIES` to the proxy's address or range (comma-separated IPs or CIDRs): `X-Forwarded-For` and `X-Forwarded-Proto` are honoured only from those peers, which gives the real client address for the login rate limit and lets Marten detect HTTPS for the `Secure` cookie flag.
 - **Central logging** (optional): `EVENT_SINKS: seq` with `SEQ_URL` (and optionally `SEQ_API_KEY_FILE`); see [docs/event-sinks.md](docs/event-sinks.md).
@@ -116,7 +116,7 @@ Each script is a folder in `./scripts` with a `script.yaml`; see [docs/script-ma
 
 ### Upgrading
 
-Change the image tag in `compose.yaml` (or keep `latest`), then:
+Change the image tag in `compose.yaml` to the new version (read the [changelog](CHANGELOG.md) first), then:
 
 ```sh
 docker compose pull
@@ -127,7 +127,7 @@ The database is migrated automatically at startup. Back up `./data` before upgra
 
 ## Images
 
-Images are published to the GitHub Container Registry for every version tag ([ADR 0009](docs/adr/0009-image-distribution.md)). The first one will be `v0.1.0`; pre-releases (`beta`) start with 0.2.0.
+Images are published to the GitHub Container Registry for every version tag ([ADR 0009](docs/adr/0009-image-distribution.md)), starting with `0.1.0`; pre-releases (`beta`) start with 0.2.0.
 
 | Tag | Contents |
 | --- | --- |

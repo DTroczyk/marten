@@ -1,10 +1,10 @@
 # Production example. Copy it next to your data, adjust the values and run `docker compose up -d`.
 # Installation steps: README.md#installation. Host scripts over SSH: docs/host-ssh-setup.md.
-# `latest` is the newest stable release (from v0.1.0); pin a version such as `0.1.0` to upgrade
-# deliberately. `beta` is the newest pre-release (see README).
+# The image is pinned to a version, so upgrades happen when you change it; `latest` is the newest
+# stable release and `beta` the newest pre-release (see README).
 services:
   marten:
-    image: ghcr.io/dtroczyk/marten:latest
+    image: ghcr.io/dtroczyk/marten:0.1.0
     container_name: marten
     restart: unless-stopped
     ports:

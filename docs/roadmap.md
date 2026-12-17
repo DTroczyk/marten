@@ -336,7 +336,7 @@ Image distribution per ADR 0009. Must be merged before M1-15, so that tagging `v
 - [ ] Version tags publish to `ghcr.io/dtroczyk/marten` after the test stage and the smoke tests pass; pushes to `main` publish nothing.
 - [ ] Pre-release tags (`vX.Y.Z-beta.N`) publish their exact version and `beta`; stable tags publish `X.Y.Z`, `X.Y` (plus `X` from 1.0) and `latest`.
 - [ ] Images carry OCI labels, provenance and an SBOM attestation; only the publish job has `packages: write`.
-- [ ] README shows how to pull the image; the package is public and linked to the repository.
+- [ ] README shows how to pull the image (including `docker login` while the package is private); the package is linked to the repository. Making it public is optional (ADR 0009).
 
 ## M2 – Daily driver (v0.2.0)
 
