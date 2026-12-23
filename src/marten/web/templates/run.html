@@ -85,12 +85,7 @@
   <p class="error">{{ _("The log file cannot be read.") }}</p>
   {% elif log_text %}
   <div class="run-log" tabindex="0" role="region" aria-label="{{ _('Log') }}">
-    {%- for line in log_lines %}
-    <div class="log-line{% if line.stderr %} log-stderr{% endif %}">
-      {%- if line.time %}<time class="log-time" datetime="{{ line.at }}">{{ line.time }}</time>{% else %}<span class="log-time"></span>{% endif %}
-      <span class="log-text">{% if line.stderr %}<span class="visually-hidden">{{ _("Error output:") }} </span>{% endif %}{{ line.text }}</span>
-    </div>
-    {%- endfor %}
+    {{ log_rows }}
   </div>
   {% elif run.status.value == "skipped" %}
   <p>{{ _("This run was skipped because the script was already running.") }}</p>

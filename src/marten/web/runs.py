@@ -13,6 +13,7 @@ from contextlib import aclosing
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request
+from markupsafe import Markup
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.responses import RedirectResponse, Response, StreamingResponse
 
@@ -44,7 +45,7 @@ from marten.web.run_history import (
     script_names,
     shown_params,
 )
-from marten.web.run_log import ShownLogLine, log_lines_json, shown_log_lines
+from marten.web.run_log import log_html, log_lines_json
 from marten.web.sse import KEEPALIVE_COMMENT, sse_event
 from marten.web.urls import url_path
 
@@ -168,11 +169,10 @@ async def _run_page(
         settings: Settings = request.app.state.settings
         path = log_path(settings.data_dir, run.script_id, run.id)
         log_text = await asyncio.to_thread(load_log, path)
-    log_lines: list[ShownLogLine] = []
+    log_rows = Markup()
     if log_text:
         lines = log_text.removesuffix("\n").split("\n")
-        localization = request_localization(request)
-        log_lines = await asyncio.to_thread(shown_log_lines, lines, localization)
+        log_rows = await asyncio.to_thread(log_html, lines, request_localization(request))
     params: list[ShownParam] | None = []
     if run.params:
         masker = await runs.display_masker(run.script_id)
@@ -182,7 +182,7 @@ async def _run_page(
         "run": run,
         "live": live,
         "log_text": log_text,
-        "log_lines": log_lines,
+        "log_rows": log_rows,
         "script_name": entry.manifest.name if entry and entry.manifest else run.script_id,
         "section": "runs",
         "params": params,
