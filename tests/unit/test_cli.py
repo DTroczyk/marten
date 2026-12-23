@@ -2,6 +2,8 @@
 
 import asyncio
 import io
+import subprocess
+import sys
 import urllib.error
 from typing import Any
 
@@ -180,6 +182,21 @@ def test_hash_password_rejects_empty_password(
     monkeypatch.setattr("sys.stdin", io.StringIO("\n"))
     assert cli.main(["hash-password", "--stdin"]) == cli.EXIT_INVALID_INPUT
     assert "must not be empty" in capsys.readouterr().err
+
+
+def test_command_line_prints_no_dsa_deprecation_warning() -> None:
+    """asyncssh's DSA warning is filtered outside pytest too, and nothing else (issue #115)."""
+    result = subprocess.run(
+        [sys.executable, "-W", "error", "-m", "marten", "hash-password", "--stdin"],
+        input="secret\n",
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.stderr == ""
+    assert result.returncode == 0
+    assert result.stdout.startswith("$argon2")
 
 
 def test_serve_reports_unsupported_auth_mode(
