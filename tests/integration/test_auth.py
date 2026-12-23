@@ -17,6 +17,7 @@ from fastapi.routing import APIRoute, iter_route_contexts
 from sqlalchemy import select
 from starlette.routing import Mount
 
+from marten.auth import passwords
 from marten.auth.ratelimit import (
     LOGIN_BUSY_RETRY_AFTER,
     MAX_FAILED_ATTEMPTS,
@@ -567,17 +568,17 @@ async def test_five_failures_block_the_client_ip(auth_env: pytest.MonkeyPatch) -
 
 async def test_concurrent_guesses_cannot_exceed_the_limit(auth_env: pytest.MonkeyPatch) -> None:
     app = new_app()
-    # Room for every guess in the login queue, so that only the rate limit turns them away.
-    app.state.login_gate = LoginGate(max_waiting=3 * MAX_FAILED_ATTEMPTS)
     async with running(app) as client:
         token = csrf_token_in((await client.get("/login")).text)
         data = {"csrf_token": token, "password": WRONG_PASSWORD}
         responses = await asyncio.gather(
             *(client.post("/login", data=data) for _ in range(3 * MAX_FAILED_ATTEMPTS))
         )
-        assert len(await attempts(app)) == MAX_FAILED_ATTEMPTS
+        recorded = len(await attempts(app))
+    # One attempt per client at a time: the others are turned away (busy or rate-limited).
     statuses = sorted(response.status_code for response in responses)
-    assert statuses == [401] * MAX_FAILED_ATTEMPTS + [429] * (2 * MAX_FAILED_ATTEMPTS)
+    assert 1 <= recorded <= MAX_FAILED_ATTEMPTS
+    assert statuses == [401] * recorded + [429] * (3 * MAX_FAILED_ATTEMPTS - recorded)
 
 
 async def test_failures_expire_after_the_window(auth_env: pytest.MonkeyPatch) -> None:
@@ -660,42 +661,109 @@ async def test_ipv6_failure_logs_and_reports_the_real_address(
     assert "Failed login from 2001:db8::7" in caplog.text
 
 
+def forwarded_for(address: str) -> dict[str, str]:
+    return {"X-Forwarded-For": address}
+
+
+async def wait_for_waiting(gate: LoginGate, count: int) -> None:
+    for _ in range(1000):
+        if gate.waiting == count:
+            return
+        await asyncio.sleep(0.001)
+    raise AssertionError(f"expected {count} waiting, got {gate.waiting}")
+
+
+def blocked_verification(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
+    """Make password checks wait for the returned event, then verify for real."""
+    release = asyncio.Event()
+    real_verify = passwords.verify_password
+
+    async def slow_verify(password_hash: str, password: str) -> bool:
+        await release.wait()
+        return await real_verify(password_hash, password)
+
+    monkeypatch.setattr(login, "verify_password", slow_verify)
+    return release
+
+
 async def test_login_queue_is_bounded(
     auth_env: pytest.MonkeyPatch, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    release = asyncio.Event()
-
-    async def slow_verify(_password_hash: str, _password: str) -> bool:
-        await release.wait()
-        return False
-
-    monkeypatch.setattr(login, "verify_password", slow_verify)
+    auth_env.setenv("TRUSTED_PROXIES", PEER)
+    release = blocked_verification(monkeypatch)
     app = new_app()
     gate: LoginGate = app.state.login_gate
     async with running(app) as client:
-        token = csrf_token_in((await client.get("/login")).text)
-        data = {"csrf_token": token, "password": WRONG_PASSWORD}
+        page = await client.get("/login")
+        token = csrf_token_in(page.text)
+        data = {"csrf_token": token, "password": WRONG_PASSWORD, "next": "/scripts"}
         queued = [
-            asyncio.create_task(client.post("/login", data=data))
-            for _ in range(1 + MAX_WAITING_LOGINS)
+            asyncio.create_task(
+                client.post("/login", data=data, headers=forwarded_for(f"192.0.2.{index}"))
+            )
+            for index in range(1 + MAX_WAITING_LOGINS)
         ]
-        for _ in range(1000):
-            if gate.waiting == MAX_WAITING_LOGINS:
-                break
-            await asyncio.sleep(0.001)
-        assert gate.waiting == MAX_WAITING_LOGINS
+        await wait_for_waiting(gate, MAX_WAITING_LOGINS)
 
-        busy = await client.post("/login", data=data)
-        assert busy.status_code == 429
-        assert busy.headers["retry-after"] == str(LOGIN_BUSY_RETRY_AFTER)
-        assert "Too many sign-in attempts at once" in busy.text
+        for busy_client in ("192.0.2.0", "198.51.100.99"):  # same client again, queue full
+            busy = await client.post("/login", data=data, headers=forwarded_for(busy_client))
+            assert busy.status_code == 429
+            assert busy.headers["retry-after"] == str(LOGIN_BUSY_RETRY_AFTER)
+            assert "Too many sign-in attempts at once" in busy.text
+            # The form stays usable: same CSRF token, cookie kept, next carried on.
+            assert csrf_token_in(busy.text) == token
+            assert "set-cookie" not in busy.headers
+            assert 'name="next" value="/scripts"' in busy.text
 
         release.set()
         statuses = [response.status_code for response in await asyncio.gather(*queued)]
         assert statuses == [401] * (1 + MAX_WAITING_LOGINS)
         assert gate.waiting == 0
-        # The turned-away attempt was not checked, so it is not a recorded failure.
+        # Turned-away attempts were not checked, so they are not recorded failures.
         assert len(await attempts(app)) == 1 + MAX_WAITING_LOGINS
+
+
+async def test_rate_limited_flood_does_not_keep_the_owner_out(
+    auth_env: pytest.MonkeyPatch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth_env.setenv("TRUSTED_PROXIES", PEER)
+    attacker = forwarded_for("198.51.100.66")
+    release = blocked_verification(monkeypatch)
+    app = new_app()
+    gate: LoginGate = app.state.login_gate
+    async with running(app) as client:
+        async with app.state.db_sessionmaker() as session:
+            session.add_all(
+                LoginAttempt(client_ip="198.51.100.66", attempted_at=utcnow())
+                for _ in range(MAX_FAILED_ATTEMPTS)
+            )
+            await session.commit()
+        token = csrf_token_in((await client.get("/login")).text)
+        guess = {"csrf_token": token, "password": WRONG_PASSWORD}
+        # Someone else's check is in progress, so every new attempt would have to wait.
+        in_progress = asyncio.create_task(
+            client.post("/login", data=guess, headers=forwarded_for("192.0.2.50"))
+        )
+        flood = await asyncio.gather(
+            *(client.post("/login", data=guess, headers=attacker) for _ in range(20))
+        )
+        assert {response.status_code for response in flood} == {429}
+        assert all("Too many failed attempts" in response.text for response in flood)
+        assert gate.waiting == 0
+
+        owner = asyncio.create_task(
+            client.post(
+                "/login",
+                data={"csrf_token": token, "password": PASSWORD},
+                headers=forwarded_for("192.0.2.10"),
+            )
+        )
+        await wait_for_waiting(gate, 1)
+        more_flood = await client.post("/login", data=guess, headers=attacker)
+        assert more_flood.status_code == 429
+        release.set()
+        assert (await in_progress).status_code == 401
+        assert (await owner).status_code == 303
 
 
 # --- route protection --------------------------------------------------------------------

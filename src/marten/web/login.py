@@ -113,7 +113,8 @@ async def login_submit(
 
     Attempts are handled one at a time through the app's :class:`LoginGate`: the rate limit
     check, the verification and the record of a failure cannot interleave, and only one
-    argon2 verification (64 MiB) runs. When too many attempts already wait, the answer is 429.
+    argon2 verification (64 MiB) runs. When too many attempts already wait, or this client
+    already has one waiting or in progress, the answer is 429.
     """
     settings: Settings = request.app.state.settings
     password_hash = _password_hash(settings)
@@ -122,8 +123,14 @@ async def login_submit(
     key = rate_limit_key(address)
     login_gate: LoginGate = request.app.state.login_gate
 
+    # A rate-limited client is answered before it queues, so it cannot hold a place.
+    wait = await retry_after(db, key, utcnow())
+    await db.rollback()  # end the read; the check inside the turn sees newer failures
+    if wait is not None:
+        return _too_many(request, next_path, "rate_limited", wait)
+
     try:
-        async with login_gate.turn():
+        async with login_gate.turn(key):
             now = utcnow()
             wait = await retry_after(db, key, now)
             if wait is not None:

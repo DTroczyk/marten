@@ -33,6 +33,9 @@ def test_longest_ipv6_key_fits_the_column() -> None:
     assert len(key) <= 45
 
 
+HOLDER = "198.51.100.1"
+
+
 async def wait_until_waiting(gate: LoginGate, count: int) -> None:
     for _ in range(100):
         if gate.waiting == count:
@@ -41,61 +44,97 @@ async def wait_until_waiting(gate: LoginGate, count: int) -> None:
     raise AssertionError(f"expected {count} waiting, got {gate.waiting}")
 
 
-async def hold_turn(gate: LoginGate, entered: list[int], index: int) -> None:
-    async with gate.turn():
-        entered.append(index)
+async def hold_turn(gate: LoginGate, entered: list[str], key: str) -> None:
+    async with gate.turn(key):
+        entered.append(key)
+
+
+async def assert_turned_away(gate: LoginGate, key: str) -> None:
+    with pytest.raises(LoginQueueFull):
+        async with gate.turn(key):
+            pytest.fail("this turn must not start")
 
 
 async def test_uncontended_turn_does_not_wait() -> None:
     gate = LoginGate()
-    async with gate.turn():
+    async with gate.turn(HOLDER):
         assert gate.waiting == 0
-    async with gate.turn():
+    async with gate.turn(HOLDER):
         pass
 
 
 async def test_turns_run_in_order_and_full_queue_is_turned_away() -> None:
     gate = LoginGate()
-    entered: list[int] = []
-    async with gate.turn():
-        waiters = [
-            asyncio.create_task(hold_turn(gate, entered, index))
-            for index in range(MAX_WAITING_LOGINS)
-        ]
+    entered: list[str] = []
+    keys = [f"203.0.113.{index}" for index in range(MAX_WAITING_LOGINS)]
+    async with gate.turn(HOLDER):
+        waiters = [asyncio.create_task(hold_turn(gate, entered, key)) for key in keys]
         await wait_until_waiting(gate, MAX_WAITING_LOGINS)
-        with pytest.raises(LoginQueueFull):
-            async with gate.turn():
-                pytest.fail("a turn beyond the queue cap must not start")
+        await assert_turned_away(gate, "192.0.2.99")
         assert entered == []
     await asyncio.gather(*waiters)
-    assert entered == list(range(MAX_WAITING_LOGINS))
+    assert entered == keys
     assert gate.waiting == 0
+
+
+async def test_one_attempt_per_client_in_progress_or_waiting() -> None:
+    gate = LoginGate()
+    entered: list[str] = []
+    async with gate.turn(HOLDER):
+        await assert_turned_away(gate, HOLDER)
+        waiter = asyncio.create_task(hold_turn(gate, entered, "192.0.2.7"))
+        await wait_until_waiting(gate, 1)
+        await assert_turned_away(gate, "192.0.2.7")
+        # Others still queue.
+        other = asyncio.create_task(hold_turn(gate, entered, "192.0.2.8"))
+        await wait_until_waiting(gate, 2)
+    await asyncio.gather(waiter, other)
+    assert entered == ["192.0.2.7", "192.0.2.8"]
+    async with gate.turn(HOLDER):
+        pass
 
 
 async def test_cancelled_waiter_leaves_the_queue() -> None:
     gate = LoginGate(max_waiting=1)
-    entered: list[int] = []
-    async with gate.turn():
-        waiter = asyncio.create_task(hold_turn(gate, entered, 0))
+    entered: list[str] = []
+    async with gate.turn(HOLDER):
+        waiter = asyncio.create_task(hold_turn(gate, entered, "192.0.2.7"))
         await wait_until_waiting(gate, 1)
-        with pytest.raises(LoginQueueFull):
-            async with gate.turn():
-                pass
+        await assert_turned_away(gate, "192.0.2.8")
         waiter.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiter
         assert gate.waiting == 0
-        replacement = asyncio.create_task(hold_turn(gate, entered, 1))
+        # The cancelled client may queue again.
+        replacement = asyncio.create_task(hold_turn(gate, entered, "192.0.2.7"))
         await wait_until_waiting(gate, 1)
     await replacement
-    assert entered == [1]
+    assert entered == ["192.0.2.7"]
     assert gate.waiting == 0
+
+
+async def test_cancelled_holder_releases_its_client_and_the_turn() -> None:
+    gate = LoginGate()
+    holding = asyncio.Event()
+
+    async def hold_forever() -> None:
+        async with gate.turn(HOLDER):
+            holding.set()
+            await asyncio.Event().wait()
+
+    holder = asyncio.create_task(hold_forever())
+    await holding.wait()
+    holder.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await holder
+    async with gate.turn(HOLDER):
+        assert gate.waiting == 0
 
 
 async def test_turn_is_released_when_the_body_fails() -> None:
     gate = LoginGate()
     with pytest.raises(RuntimeError):
-        async with gate.turn():
+        async with gate.turn(HOLDER):
             raise RuntimeError("boom")
-    async with gate.turn():
+    async with gate.turn(HOLDER):
         assert gate.waiting == 0

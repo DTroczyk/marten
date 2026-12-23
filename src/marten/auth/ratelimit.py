@@ -7,9 +7,11 @@ its IPv4 address or, for IPv6, its /64 network (see :func:`rate_limit_key`), bec
 host usually controls a whole /64 and could otherwise rotate through fresh addresses.
 
 Attempts are checked one at a time through a :class:`LoginGate`. At most
-:data:`MAX_WAITING_LOGINS` attempts may wait for their turn; any further attempt is turned
-away at once instead of queueing without bound. There is deliberately no global ceiling on
-failures: it would let anyone lock the owner out.
+:data:`MAX_WAITING_LOGINS` attempts may wait for their turn, at most one per client; any
+further attempt is turned away at once instead of queueing without bound. A client that is
+already rate-limited is answered before it queues, so it never takes a place in the
+queue. There is deliberately no global ceiling on failures: it would let anyone lock the
+owner out.
 """
 
 import asyncio
@@ -84,20 +86,23 @@ async def record_failure(session: AsyncSession, key: str, now: datetime) -> None
 
 
 class LoginQueueFull(Exception):
-    """Raised when a login attempt arrives while too many are already waiting."""
+    """Raised when a login attempt cannot queue: too many wait, or its client already has one."""
 
 
 class LoginGate:
     """Lets login attempts through one at a time, with a bounded number waiting.
 
     One at a time keeps the rate limit check, the verification and the record of a failure
-    from interleaving, and runs only one argon2 verification (64 MiB) at once.
+    from interleaving, and runs only one argon2 verification (64 MiB) at once. Each client
+    (rate limit key) may have only one attempt waiting or in progress, so a single client
+    cannot fill the queue and keep others out.
     """
 
     def __init__(self, max_waiting: int = MAX_WAITING_LOGINS) -> None:
         self._lock = asyncio.Lock()
         self._max_waiting = max_waiting
         self._waiting = 0
+        self._clients: set[str] = set()
 
     @property
     def waiting(self) -> int:
@@ -105,20 +110,25 @@ class LoginGate:
         return self._waiting
 
     @asynccontextmanager
-    async def turn(self) -> AsyncIterator[None]:
-        """Wait for the turn of this attempt and hold it inside the ``async with`` block.
+    async def turn(self, key: str) -> AsyncIterator[None]:
+        """Wait for the turn of an attempt of client ``key``; hold it inside the block.
 
-        Raises :class:`LoginQueueFull` at once when ``max_waiting`` attempts already wait.
-        An attempt cancelled while waiting (the client went away) leaves the queue.
+        Raises :class:`LoginQueueFull` at once when ``max_waiting`` attempts already wait or
+        when ``key`` already has an attempt waiting or in progress. An attempt cancelled while
+        waiting (the client went away) leaves the queue.
         """
-        if self._waiting >= self._max_waiting:
+        if key in self._clients or self._waiting >= self._max_waiting:
             raise LoginQueueFull
-        self._waiting += 1
+        self._clients.add(key)
         try:
-            await self._lock.acquire()
+            self._waiting += 1
+            try:
+                await self._lock.acquire()
+            finally:
+                self._waiting -= 1
+            try:
+                yield
+            finally:
+                self._lock.release()
         finally:
-            self._waiting -= 1
-        try:
-            yield
-        finally:
-            self._lock.release()
+            self._clients.discard(key)
