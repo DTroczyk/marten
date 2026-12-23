@@ -4,6 +4,10 @@ All notable changes to Marten are documented in this file. The format is based o
 
 ## [Unreleased]
 
+### Fixed
+
+- The app log no longer prints a line for every request to Seq: `httpx` and `httpcore` log at WARNING only. With `EVENT_SINKS=seq` they logged about one line per second at INFO while scripts produced output, and a user name and password written in `SEQ_URL` would have been printed ([#112](https://github.com/DTroczyk/marten/issues/112)).
+
 ## [0.1.1] - 2026-12-23
 
 Fixes found in a review of 0.1.0. Upgrading is recommended: the first entry is a security fix.
