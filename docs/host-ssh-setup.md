@@ -37,7 +37,7 @@ The command's output comes back over the same SSH session, and Marten stops a ru
 
 On timeout or when the app shuts down, Marten runs `kill` **as the SSH user** on the run's process group: SIGTERM, then SIGKILL. Two consequences matter for commands that run as root through `sudo` (step 4):
 
-- **They may not be stopped.** `sudo` passes SIGTERM on to the command it started, so a command that simply ends on SIGTERM stops as usual. Everything else runs as root, and the kernel refuses the SSH user's signals for it: SIGKILL ends only `sudo` and the user's own shell. A root command that ignores or handles SIGTERM, needs longer than the grace period to clean up (10 seconds on timeout, 3 on shutdown), or leaves other processes behind, keeps running on the host. Marten then checks the group and writes a `marten:` line to the run log (and a warning to the app log): *the command may still be running on host …: could not stop process group … (Operation not permitted)*. The run is recorded as timed out or interrupted, but the command runs on until it finishes. Set the script's `timeout` above its longest expected duration; if it needs a hard limit, enforce it on the host (e.g. with `timeout` from coreutils inside the root-owned wrapper below).
+- **They may not be stopped.** `sudo` passes SIGTERM on to the command it started, so a command that simply ends on SIGTERM stops as usual. (This was verified with the classic `sudo` from sudo.ws, which Marten runs without a terminal; other implementations such as sudo-rs may behave differently, so check yours before relying on it.) Everything else runs as root, and the kernel refuses the SSH user's signals for it: SIGKILL ends only `sudo` and the user's own shell. A root command that ignores or handles SIGTERM, needs longer than the grace period to clean up (10 seconds on timeout, 3 on shutdown), or leaves other processes behind, keeps running on the host. Marten then checks the group and writes a `marten:` line to the run log (and a warning to the app log): *the command may still be running on host …: could not stop process group … (Operation not permitted)*. The run is recorded as timed out or interrupted, but the command runs on until it finishes. Set the script's `timeout` above its longest expected duration; if it needs a hard limit, enforce it on the host (e.g. with `timeout` from coreutils inside the root-owned wrapper below).
 - **Losing the SSH session can kill them half-way, without their cleanup.** The command's output goes back over the SSH session. When the session is gone (container restart or upgrade, a timeout that could not stop the command, a lost network), its stdout and stderr are a closed pipe, and the next write raises SIGPIPE. Its default action ends a shell script at once; even a `trap cleanup EXIT` that bash still runs dies at its first `echo`. A backup script can leave a disk mounted this way.
 
 Commands that run as the SSH user are stopped normally, so this concerns mainly `sudo`. For those, use the root-owned wrapper from step 4: it keeps reading the command's output after the session is gone, so the command never writes into a closed pipe, runs to its end and cleans up.
@@ -123,7 +123,9 @@ A command run through `sudo` may not be stopped by Marten, and losing the SSH se
 #!/bin/bash
 # Runs the offsite backup as root for Marten. When Marten's SSH session is gone, the first
 # cat fails to write and ends; the second one reads the rest of the output and discards it,
-# so the backup never writes into a closed pipe and always runs its cleanup.
+# so the backup never writes into a closed pipe and always runs its cleanup. SIGTERM, which
+# sudo passes on when Marten stops the run, is caught so the wrapper keeps waiting for it.
+trap : TERM
 set -o pipefail
 /opt/scripts/backup.sh --offsite 2>&1 | { cat || cat >/dev/null; }
 ```
@@ -131,7 +133,8 @@ set -o pipefail
 - `pipefail` makes the wrapper exit with the backup's own exit status.
 - `2>&1` sends the script's stderr through the same pipe, so the run log shows all of its output as stdout.
 - Put the script's arguments in the wrapper, so `sudoers` can allow the wrapper without any. To pass Marten's parameters, use variables (see `env_keep` below) rather than arguments.
-- Marten cannot stop the script behind the wrapper: SIGTERM reaches only the wrapper, which keeps waiting for the script, so the script always runs to its end. Set `timeout` with that in mind, or limit the run time inside the wrapper, e.g. `timeout 5h /opt/scripts/backup.sh --offsite 2>&1 | …` (the script then gets SIGTERM and must clean up on it).
+- `trap : TERM` keeps the wrapper (and so `sudo`) running until the backup ends, with its exit status. Without it, the SIGTERM that `sudo` passes on ends the wrapper at once and `sudo` with it; the backup goes on without them and its exit status is lost. Use `trap :`, not `trap ''`: an ignored signal would be inherited by the backup, a caught one is not.
+- Marten therefore cannot stop the script behind the wrapper: it always runs to its end, and a stopped run gets the `marten:` line described above. Set `timeout` with that in mind, or limit the run time inside the wrapper, e.g. `timeout 5h /opt/scripts/backup.sh --offsite 2>&1 | …` (the script then gets SIGTERM and must clean up on it). Without `--foreground`, coreutils `timeout` moves the script into its own process group, so Marten's check no longer sees it and a stopped run gets no warning.
 
 Edit a drop-in file with `visudo`, which checks the syntax before saving:
 
