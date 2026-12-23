@@ -849,6 +849,12 @@ async def test_form_post_after_the_session_expired_redirects_to_login(
         ("http://evil.example/runs/7", "/login"),
         ("http://user@test/runs/7", "/login"),
         ("http://test/runs/../login", "/login"),
+        ("http://test/runs/%2e%2e/login", "/login"),
+        ("http://test//evil.example/x", "/login"),
+        ("http://test/\\evil.example/x", "/login"),
+        ("http://test/scripts/demo/run", "/login"),
+        ("http://test/runs?script=hello", "/login?next=%2Fruns%3Fscript%3Dhello"),
+        ("http://test/static/css/app.css", "/login?next=%2Fstatic%2Fcss%2Fapp.css"),
         ("http://[::1/runs/7", "/login"),
         ("/runs/7", "/login"),
         ("", "/login"),
@@ -863,6 +869,50 @@ async def test_form_post_without_session_takes_next_only_from_a_same_origin_refe
         response = await client.post("/runs/1/rerun", data={"csrf_token": "x"}, headers=headers)
     assert response.status_code == 303
     assert response.headers["location"] == location
+
+
+@pytest.mark.parametrize(
+    ("referer", "location"),
+    [
+        ("http://[::1]/runs/7", "/login?next=%2Fruns%2F7"),
+        ("http://[::2]/runs/7", "/login"),
+        ("http://test/runs/7", "/login"),
+    ],
+)
+async def test_form_post_referer_with_an_ipv6_host(
+    auth_env: pytest.MonkeyPatch, referer: str, location: str
+) -> None:
+    async with running(new_app(), base_url="http://[::1]") as client:
+        response = await client.post(
+            "/runs/1/rerun", data={"csrf_token": "x"}, headers={"Referer": referer}
+        )
+    assert response.status_code == 303
+    assert response.headers["location"] == location
+
+
+async def test_signing_in_after_a_rejected_form_post_returns_to_the_form_page(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    async with running(new_app()) as client:
+        rejected = await client.post(
+            "/runs/1/rerun",
+            data={"csrf_token": "x"},
+            headers={"Referer": "http://test/runs?script=hello"},
+        )
+        assert rejected.status_code == 303
+        login_page = await client.get(rejected.headers["location"])
+        assert 'name="next" value="/runs?script=hello"' in login_page.text
+        signed_in = await client.post(
+            "/login",
+            data={
+                "csrf_token": csrf_token_in(login_page.text),
+                "password": PASSWORD,
+                "next": "/runs?script=hello",
+            },
+        )
+        assert signed_in.status_code == 303
+        assert signed_in.headers["location"] == "/runs?script=hello"
+        assert (await client.get(signed_in.headers["location"])).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -884,6 +934,7 @@ async def test_form_post_referer_scheme_follows_trusted_forwarded_proto(
     [
         ("http://test/marten/runs/7", "/marten/login?next=%2Fmarten%2Fruns%2F7"),
         ("http://test/runs/7", "/marten/login"),
+        ("http://test/marten/scripts/demo/run", "/marten/login"),
     ],
 )
 async def test_form_post_without_session_under_base_path(

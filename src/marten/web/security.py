@@ -15,7 +15,7 @@ from starlette.responses import RedirectResponse, Response
 from marten.auth.authenticator import Authenticator
 from marten.auth.sessions import SessionManager
 from marten.proxies import request_scheme
-from marten.web.urls import safe_redirect_path, url_path
+from marten.web.urls import is_page_path, safe_redirect_path, url_path
 
 CSRF_FORM_FIELD = "csrf_token"
 CSRF_HEADER = "X-CSRF-Token"
@@ -129,7 +129,8 @@ def handle_authentication_required(request: Request, exc: Exception) -> Response
     htmx requests get 401 with ``HX-Redirect`` so the browser leaves the page. Page loads are
     redirected to the login page with the page as ``next``. Form posts (e.g. after the session
     expired) are redirected to the login page with the form's page as ``next``, taken from a
-    same-origin ``Referer``; signing out needs no ``next``. Anything else gets 401.
+    same-origin ``Referer`` that a GET can open (not a form shown again at its POST URL);
+    signing out needs no ``next``. Anything else gets 401.
     """
     if request.headers.get("hx-request") == "true":
         return Response(status_code=401, headers={"HX-Redirect": url_path(request, "login")})
@@ -139,6 +140,8 @@ def handle_authentication_required(request: Request, exc: Exception) -> Response
     if _is_form_post(request):
         route_name = getattr(request.scope.get("route"), "name", None)
         target = None if route_name == "logout" else _same_origin_referer(request)
+        if target is not None and not is_page_path(request, target):
+            target = None
         return _login_redirect(request, target)
     return Response(status_code=401)
 
