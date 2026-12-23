@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs sleep with SIGTERM ignored: as root through sudo, a command the test users cannot stop.
+trap '' TERM
+exec sleep "$@"

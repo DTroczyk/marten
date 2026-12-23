@@ -44,6 +44,11 @@ class Collector:
         return [text for line_stream, text in self.lines if line_stream == stream]
 
 
+def marten_lines(output: Collector) -> list[str]:
+    """The lines Marten itself added to the run's stderr."""
+    return [text for text in output.texts("stderr") if text.startswith("marten: ")]
+
+
 def known_hosts_for(public_key_file: Path) -> str:
     """A known_hosts line pinning the key in ``public_key_file`` for the test server."""
     algorithm, key, *_ = public_key_file.read_text().split()
@@ -152,6 +157,7 @@ async def test_timeout_terminates_the_remote_process_group(host: HostConfig) -> 
     result, output = await run(host, "sleep 300 & echo $!; sleep 300", seconds=1.0)
     assert result == ExecutionResult(exit_code=-15, timed_out=True)
     [grandchild] = output.texts()
+    assert not marten_lines(output)
     assert await remote_pid_is_gone(host, grandchild)
 
 
@@ -165,6 +171,7 @@ async def test_processes_ignoring_sigterm_are_killed_after_the_grace_period(
     assert result == ExecutionResult(exit_code=-9, timed_out=True)
     assert loop.time() - started < 10
     [grandchild] = output.texts()
+    assert not marten_lines(output)
     assert await remote_pid_is_gone(host, grandchild)
 
 
@@ -184,6 +191,7 @@ async def test_cancelling_terminates_the_remote_command(host: HostConfig) -> Non
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+    assert not marten_lines(collector)
     [pid] = collector.texts()
     assert await remote_pid_is_gone(host, pid)
 
@@ -263,3 +271,30 @@ async def test_job_control_in_the_login_shell_still_times_out_the_command(
     assert result == ExecutionResult(exit_code=-15, timed_out=True)
     [pid] = output.texts()
     assert await remote_pid_is_gone(job_control_host, pid)
+
+
+async def test_sudo_passes_sigterm_on_to_the_command(host: HostConfig) -> None:
+    result, output = await run(host, "sudo -n sleep 30", seconds=1.0)
+    assert result.timed_out
+    assert not marten_lines(output)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("exec sudo -n /usr/local/bin/ignore-term 30", id="only-sudo"),
+        pytest.param("sudo -n /usr/local/bin/ignore-term 30; echo unreachable", id="shell"),
+    ],
+)
+async def test_a_command_that_survives_sigkill_is_reported(
+    host: HostConfig, command: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    result, output = await run(host, command, seconds=1.0, executor=fast(host, kill_grace=0.5))
+    assert result.timed_out
+    assert output.texts() == []
+    [warning] = marten_lines(output)
+    where = f"host 'host' ({SSH_HOST}:22)"
+    assert warning.startswith(f"marten: the command may still be running on {where}: ")
+    assert "could not stop process group" in warning
+    assert "Operation not permitted" in warning
+    assert "may still be running" in caplog.text
