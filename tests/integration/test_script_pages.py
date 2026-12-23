@@ -130,6 +130,7 @@ async def test_script_list_shows_every_script(panel: Panel) -> None:
     assert "Copies the photos\nto the NAS." in backup
     assert "Local" in backup
     assert "Never" in backup
+    assert f"every day at 2:30\u202fAM <code>{NIGHTLY}</code>" in backup
     expected = next_fire_time(NIGHTLY, WARSAW, utcnow())
     assert expected is not None
     assert f'<time datetime="{expected.isoformat()}">{shown_timestamp(expected)}</time>' in backup
@@ -139,6 +140,7 @@ async def test_script_list_shows_every_script(panel: Panel) -> None:
     assert f'<a href="{PREFIX}/runs/{run_id}" class="badge-link"><span class="status-badge' in hello
     assert "Succeeded</span></a>" in hello
     assert "Not scheduled" in hello
+    assert "Manual runs only" in hello
 
     broken = card(html, "broken")
     assert "Invalid manifest" in broken
@@ -152,6 +154,7 @@ async def test_script_list_in_polish(panel: Panel) -> None:
     expected = next_fire_time(NIGHTLY, WARSAW, utcnow())
     assert expected is not None
     assert shown_timestamp(expected, "pl") in html
+    assert f"codziennie o 02:30 <code>{NIGHTLY}</code>" in html
     for text in ("Lokalnie", "Nigdy", "Nieprawidłowy manifest", "Brak harmonogramu", "Wyloguj"):
         assert text in html
     assert "Never" not in html
@@ -194,7 +197,7 @@ async def test_script_detail_shows_schedule_and_recent_runs(panel: Panel) -> Non
     html = (await panel.client.get(f"{PREFIX}/scripts/backup")).text
     assert "<title>Nightly &lt;backup&gt; · Marten</title>" in html
     assert "Copies the photos\nto the NAS." in html
-    assert f"<code>{NIGHTLY}</code>" in html
+    assert f"every day at 2:30\u202fAM <code>{NIGHTLY}</code>" in html
     assert "time zone Europe/Warsaw" in html
     assert f'hx-get="{PREFIX}/partials/scripts/backup/runs"' in html
     assert html.index(f">#{second}</a>") < html.index(f">#{first}</a>")

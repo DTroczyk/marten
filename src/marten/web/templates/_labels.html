@@ -70,3 +70,9 @@
 {{ _("The run could not be started: %(reason)s", reason=run.detail) }}
 {%- endif -%}
 {%- endmacro %}
+
+{#- A cron schedule: its description in words when there is one, and the expression. -#}
+{% macro cron_schedule(cron) -%}
+{%- set words = cron | cron_text -%}
+{% if words %}{{ words }} {% endif %}<code>{{ cron }}</code>
+{%- endmacro %}

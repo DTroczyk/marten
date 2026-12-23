@@ -17,6 +17,8 @@
     {% if next_path %}
     <input type="hidden" name="next" value="{{ next_path }}">
     {% endif %}
+    {#- There is one account; the username only lets password managers save the password. #}
+    <input type="text" name="username" value="marten" autocomplete="username" hidden>
     <label for="password">{{ _("Password") }}</label>
     <input type="password" id="password" name="password" autocomplete="current-password"
            required autofocus{% if error %} aria-invalid="true"{% endif %}>
