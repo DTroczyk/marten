@@ -1,5 +1,6 @@
 """Replacing secret values with ``***`` before text is written or sent anywhere."""
 
+import threading
 from collections.abc import Iterable
 
 MASK = "***"
@@ -59,3 +60,55 @@ class Masker:
             elif index == 0 or not covered[index - 1]:
                 parts.append(MASK)
         return "".join(parts)
+
+
+class SecretHold:
+    """The values one holder put into a :class:`SecretsInUse`; :meth:`release` removes them."""
+
+    __slots__ = ("_registry",)
+
+    def __init__(self, registry: "SecretsInUse") -> None:
+        self._registry: SecretsInUse | None = registry
+
+    def release(self) -> None:
+        """Take the values out of the registry; later calls do nothing."""
+        registry, self._registry = self._registry, None
+        if registry is not None:
+            registry._release(self)
+
+
+class SecretsInUse:
+    """The secret values the app holds right now: fixed ones plus those of active runs.
+
+    The app log is masked with them (:mod:`marten.logging_setup`), and so are ``AppError``
+    events, because an error raised while a run is prepared or executed may quote that run's
+    secrets. A run's values are held from when they are fetched until the run has ended.
+    Thread-safe: log records may come from worker threads.
+    """
+
+    def __init__(self, fixed: Iterable[str] = ()) -> None:
+        self._fixed = tuple(fixed)
+        self._held: dict[SecretHold, tuple[str, ...]] = {}
+        self._lock = threading.Lock()
+        self._masker: Masker | None = None
+
+    def hold(self, values: Iterable[str]) -> SecretHold:
+        """Add ``values`` until the returned hold is released."""
+        hold = SecretHold(self)
+        with self._lock:
+            self._held[hold] = tuple(values)
+            self._masker = None
+        return hold
+
+    def _release(self, hold: SecretHold) -> None:
+        with self._lock:
+            del self._held[hold]
+            self._masker = None
+
+    def masker(self) -> Masker:
+        """A masker for every value currently in use."""
+        with self._lock:
+            if self._masker is None:
+                held = (v for values in self._held.values() for v in values)
+                self._masker = Masker([*self._fixed, *held])
+            return self._masker

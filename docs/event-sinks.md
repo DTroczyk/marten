@@ -36,7 +36,7 @@ Every sink gets the same treatment from the dispatcher (`marten.events.dispatche
 - Every second the sink's task sends the buffered events in batches of up to 500.
 - If a sink reports its target unavailable, the batch is kept and retried after a delay that doubles up to 30 seconds. Any other error while sending drops that batch (sending the same events again would fail the same way); such drops are logged at most once a minute, with a count. A slow or failing sink never delays the other sinks, runs or requests.
 - At shutdown the buffers are flushed for up to 5 seconds; events still not delivered are counted in the app log.
-- Errors logged by the app with an exception become `AppError` events, including unhandled exceptions in requests (the client gets a plain 500 without details). Errors from the event system itself are only written to the app log, so a broken sink cannot feed itself.
+- Errors logged by the app with an exception become `AppError` events, including unhandled exceptions in requests (the client gets a plain 500 without details). Their message and stack trace are masked with the app's secret settings and with the script secrets of every queued or running run, since an error raised while a run is prepared or executed may quote them; the app log on stderr is masked the same way. Errors from the event system itself are only written to the app log, so a broken sink cannot feed itself.
 
 ## Adding a sink
 

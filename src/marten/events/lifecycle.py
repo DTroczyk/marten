@@ -8,7 +8,7 @@ from marten.config import Settings, secret_setting_values
 from marten.events.app_errors import AppErrorHandler
 from marten.events.dispatcher import EventDispatcher
 from marten.events.sinks import SINK_TYPES
-from marten.masking import Masker
+from marten.masking import Masker, SecretsInUse
 
 APP_LOGGER = "marten"
 """Logger whose errors become ``AppError`` events."""
@@ -24,13 +24,18 @@ def create_dispatcher(settings: Settings) -> EventDispatcher:
 
 
 @asynccontextmanager
-async def running_events(settings: Settings) -> AsyncIterator[EventDispatcher]:
-    """Start the dispatcher and the ``AppError`` handler; flush and stop both on exit."""
+async def running_events(
+    settings: Settings, secrets: SecretsInUse | None = None
+) -> AsyncIterator[EventDispatcher]:
+    """Start the dispatcher and the ``AppError`` handler; flush and stop both on exit.
+
+    With ``secrets``, ``AppError`` events are masked with the secrets in use too.
+    """
     dispatcher = create_dispatcher(settings)
     if not dispatcher.enabled:
         yield dispatcher
         return
-    handler = AppErrorHandler(dispatcher)
+    handler = AppErrorHandler(dispatcher, secrets)
     app_logger = logging.getLogger(APP_LOGGER)
     dispatcher.start()
     app_logger.addHandler(handler)

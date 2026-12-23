@@ -112,7 +112,7 @@ Open `http://<server>:8000` (plus `BASE_PATH`, if set) and log in with your pass
 
 ### 6. Add scripts
 
-Each script is a folder in `./scripts` with a `script.yaml`; see [docs/script-manifest.md](docs/script-manifest.md) and the [examples](examples/scripts/). Script secrets go into `./config/secrets.env` as `KEY=VALUE` lines and reach only the scripts that list them. Changes are picked up within a few seconds, without a restart.
+Each script is a folder in `./scripts` with a `script.yaml`; see [docs/script-manifest.md](docs/script-manifest.md) and the [examples](examples/scripts/). Script secrets go into `./config/secrets.env` as `KEY=VALUE` lines and reach only the scripts that list them. Their values are masked in the run's log and events, and in the app log and `AppError` events while a run of the script is queued or running. Changes are picked up within a few seconds, without a restart.
 
 ### Upgrading
 
