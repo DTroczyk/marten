@@ -148,7 +148,10 @@ def build_group_check(
     prints why: at once if the group holds only processes the SSH user may not signal
     (e.g. started through ``sudo``), else after ``attempts`` tries ``interval`` seconds
     apart (processes that SIGKILL has not ended yet). ``LC_ALL=C`` keeps the shell's error
-    message comparable.
+    message comparable; zsh writes it in lower case. ``--`` is needed by dash, which takes
+    a negative pid for an option without it. busybox ash refuses ``--``, but it is not a
+    supported login shell (``sh``, ``bash``, ``dash``, ``zsh``), and its ``setsid`` has no
+    ``-w``.
     """
     if pgid <= 1:
         msg = "the process group must be a positive number other than 1"
@@ -157,7 +160,7 @@ def build_group_check(
         "LC_ALL=C; export LC_ALL; i=0; "
         f"while [ $i -lt {int(attempts)} ]; do "
         f"if ! out=$(kill -s 0 -- -{int(pgid)} 2>&1); then "
-        'case $out in *"No such process"*) exit 0;; esac; '
+        'case $out in *[Nn]"o such process"*) exit 0;; esac; '
         'printf "%s\\n" "$out"; exit 1; '
         "fi; "
         f"i=$((i + 1)); sleep {float(interval)}; "
@@ -518,7 +521,7 @@ class SshExecutor:
             )
             return None
         message = _last_line(result.stderr)
-        if result.exit_status == 0 or "No such process" in message:
+        if result.exit_status == 0 or "no such process" in message.lower():
             return None
         return message or f"kill exited with status {result.exit_status}"
 

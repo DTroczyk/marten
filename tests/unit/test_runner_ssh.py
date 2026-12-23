@@ -7,6 +7,7 @@ login shell does with it, to prove the values arrive unchanged.
 import asyncio
 import logging
 import os
+import shlex
 import signal
 import socket
 from pathlib import Path
@@ -316,6 +317,22 @@ async def test_group_check_reports_processes_that_stay(tmp_path: Path, shell: st
     assert (exit_code, lines) == (1, ["processes are still running after SIGKILL"])
 
 
+ZSH_KILL = 'kill() { echo "zsh:kill:1: kill $4 failed: $MESSAGE" >&2; return 1; }; '
+"""A bash function failing like zsh's ``kill`` builtin, which writes errno text in lower case."""
+
+
+@pytest.mark.parametrize(
+    ("message", "exit_code"), [("no such process", 0), ("operation not permitted", 1)]
+)
+async def test_group_check_understands_zsh_messages(
+    tmp_path: Path, message: str, exit_code: int
+) -> None:
+    check = f"MESSAGE={shlex.quote(message)}; {ZSH_KILL}{build_group_check(123)}"
+    result, lines = await run_locally(check, tmp_path, "/bin/bash")
+    expected = [] if exit_code == 0 else [f"zsh:kill:1: kill -123 failed: {message}"]
+    assert (result, lines) == (exit_code, expected)
+
+
 @pytest.mark.parametrize("pgid", [-5, 0, 1])
 def test_group_check_refuses_groups_that_mean_more_than_one_run(pgid: int) -> None:
     with pytest.raises(ValueError, match="process group"):
@@ -391,6 +408,10 @@ async def test_failed_kill_is_reported_when_the_check_cannot_run(tmp_path: Path)
     [
         (FakeConnection(exit_status=0), None),
         (FakeConnection(exit_status=1, stderr="bash: kill: (-123) - No such process"), None),
+        (
+            FakeConnection(exit_status=1, stderr="zsh:kill:1: kill -123 failed: no such process"),
+            None,
+        ),
         (
             FakeConnection(exit_status=1, stderr="sh: 1: kill: Operation not permitted\n"),
             "sh: 1: kill: Operation not permitted",
