@@ -117,7 +117,9 @@ class RunService:
 
     The secret values of every run are added to ``secrets_in_use`` from when they are
     fetched until the run has ended, so the app log and ``AppError`` events are masked with
-    them while an error may quote them.
+    them while the run's task can quote them. An exception leaving :meth:`start_run` is
+    raised after the values are released, so whatever the caller logs about it is not
+    masked with them; none of those exceptions carries a secret value today.
     """
 
     def __init__(

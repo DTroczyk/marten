@@ -14,6 +14,12 @@ parameter values of host runs, and its connection details at INFO. httpx logs ev
 request at INFO (about one line per second while scripts produce output), and the line
 would include the userinfo of ``SEQ_URL``; httpcore logs the same requests in more detail."""
 
+UNFORMATTABLE_SUFFIX = "(arguments withheld: the message could not be formatted)"
+"""Replaces the arguments of a message that cannot be formatted while secrets are in use."""
+
+UNMASKABLE_MESSAGE = "(log record withheld: it could not be masked)"
+"""Replaces the text of a record that the masking filter failed on."""
+
 
 def configure_logging() -> None:
     """Send app and server logs to stderr at INFO level in one format."""
@@ -26,6 +32,9 @@ class SecretMaskingFilter(logging.Filter):
     """Masks the secrets in use in a record's message, exception text and stack.
 
     The record is changed in place, so every handler after this one sees the masked text.
+    A message that cannot be formatted keeps only its masked template, since the handler
+    would otherwise print its arguments unmasked; if masking fails, the record's text is
+    replaced by :data:`UNMASKABLE_MESSAGE`. The filter never raises into the logging call.
     """
 
     def __init__(self, secrets: SecretsInUse) -> None:
@@ -35,13 +44,22 @@ class SecretMaskingFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         """Mask ``record``; it is always handled."""
+        try:
+            self._mask(record)
+        except Exception:  # logging filters are not guarded by the handler
+            record.msg, record.args = UNMASKABLE_MESSAGE, None
+            record.exc_text = UNMASKABLE_MESSAGE if record.exc_info else None
+            record.stack_info = None
+        return True
+
+    def _mask(self, record: logging.LogRecord) -> None:
         masker = self._secrets.masker()
         if not masker:
-            return True
+            return
         try:
             message = record.getMessage()
-        except Exception:  # a broken record is left to the handler, which reports it
-            return True
+        except Exception:  # the handler would print the raw arguments; keep the template
+            message = f"{record.msg} {UNFORMATTABLE_SUFFIX}"
         record.msg, record.args = masker.mask(message), None
         if record.exc_info and not record.exc_text:
             # Formatters reuse exc_text, so the traceback is only ever written masked.
@@ -50,7 +68,6 @@ class SecretMaskingFilter(logging.Filter):
             record.exc_text = masker.mask(record.exc_text)
         if record.stack_info:
             record.stack_info = masker.mask(record.stack_info)
-        return True
 
 
 @contextmanager

@@ -1260,3 +1260,78 @@ async def test_failed_start_releases_the_secrets(harness: Harness) -> None:
     ):
         await harness.service.start_run("solo", RunTrigger.MANUAL, {})
     assert not in_use.masker()
+
+
+async def test_cancelled_start_releases_the_secrets(harness: Harness) -> None:
+    (harness.settings.config_dir / "secrets.env").write_text(f"TOKEN={SECRET}\n")
+    harness.add_script("solo", "true\n", secrets=["TOKEN"])
+    await harness.registry.reload()
+    in_use = SecretsInUse()
+    harness.service = with_executor(harness, GatedExecutor(), in_use)
+    entered = asyncio.Event()
+
+    async def stuck(*args: object, **kwargs: object) -> Run:
+        entered.set()
+        await asyncio.Event().wait()
+        raise AssertionError("not reached")
+
+    with patch.object(harness.service, "_record", stuck):
+        request = asyncio.create_task(harness.service.start_run("solo", RunTrigger.MANUAL, {}))
+        await asyncio.wait_for(entered.wait(), 5)
+        assert holds(in_use, SECRET)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+    assert not in_use.masker()
+
+
+class FailingLaterSecrets:
+    """A provider that returns ``values`` until ``failing`` is set, then raises ``error``."""
+
+    def __init__(self, values: dict[str, str], error: Exception) -> None:
+        self.values = values
+        self.error = error
+        self.failing = False
+
+    async def get(self, names: Collection[str]) -> dict[str, str]:
+        if self.failing:
+            raise self.error
+        return {name: self.values[name] for name in names}
+
+
+async def test_failed_refetch_keeps_the_old_secrets_until_the_run_ends(harness: Harness) -> None:
+    harness.add_script("line", "true\n", secrets=["TOKEN"], concurrency="queue")
+    await harness.registry.reload()
+    gated = GatedExecutor()
+    in_use = SecretsInUse()
+    secrets = FailingLaterSecrets({"TOKEN": SECRET}, RuntimeError(f"provider broke at {SECRET}"))
+    harness.service = RunService(
+        settings=harness.settings,
+        sessionmaker=harness.sessionmaker,
+        registry=harness.registry,
+        events=harness.events,
+        secrets=secrets,
+        inherited_environment={},
+        executors={"local": gated},
+        secrets_in_use=in_use,
+    )
+    errors = RecordingDispatcher()
+    handler = AppErrorHandler(errors, in_use)
+    app_logger = logging.getLogger("marten")
+    app_logger.addHandler(handler)
+    try:
+        first = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+        await gated.wait_started(first)
+        queued = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+        secrets.failing = True
+        await finish(harness, gated, first)
+        await asyncio.wait_for(harness.service.wait(queued), 5)
+    finally:
+        app_logger.removeHandler(handler)
+    assert (await harness.row(queued)).status is RunStatus.FAILED
+    # The first run had ended: only the queued run's old hold masks the value.
+    [error] = errors.events
+    assert error.exception is not None
+    assert error.exception.endswith(f"RuntimeError: provider broke at {MASK}")
+    assert SECRET not in repr(error)
+    assert not in_use.masker()

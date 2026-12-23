@@ -8,6 +8,8 @@ import pytest
 
 from marten.logging_setup import (
     QUIET_LOGGERS,
+    UNFORMATTABLE_SUFFIX,
+    UNMASKABLE_MESSAGE,
     SecretMaskingFilter,
     configure_logging,
     masked_app_log,
@@ -71,13 +73,53 @@ def test_filter_masks_message_arguments_traceback_and_stack() -> None:
     assert SECRET not in formatted
 
 
-def test_filter_leaves_records_alone_without_secrets_or_when_broken() -> None:
+def test_filter_leaves_records_alone_without_secrets() -> None:
     plain = logging.LogRecord("marten.x", logging.INFO, __file__, 1, "n=%d", (1,), None)
     masked_record(SecretsInUse(), plain)
     assert (plain.msg, plain.args) == ("n=%d", (1,))
-    broken = logging.LogRecord("marten.x", logging.INFO, __file__, 1, "n=%d", ("x",), None)
-    masked_record(SecretsInUse([SECRET]), broken)
-    assert (broken.msg, broken.args) == ("n=%d", ("x",))
+
+
+def test_unformattable_message_keeps_only_its_masked_template(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.addFilter(SecretMaskingFilter(SecretsInUse([SECRET])))
+    logger = logging.getLogger("marten.test_unformattable")
+    logger.addHandler(handler)
+    logger.propagate = False  # only this handler, which formats the record
+    try:
+        logger.error(f"{SECRET} n=%d", SECRET)
+    finally:
+        logger.removeHandler(handler)
+        logger.propagate = True
+    # Without the filter, Handler.handleError would print the arguments to stderr.
+    output = stream.getvalue() + capsys.readouterr().err
+    assert SECRET not in output
+    assert output == f"{MASK} n=%d {UNFORMATTABLE_SUFFIX}\n"
+
+
+def test_filter_failures_withhold_the_record_instead_of_raising(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secrets = SecretsInUse([SECRET])
+
+    def broken_masker() -> None:
+        raise RuntimeError(SECRET)
+
+    monkeypatch.setattr(secrets, "masker", broken_masker)
+    try:
+        raise ValueError(SECRET)
+    except ValueError as exc:
+        exc_info = (ValueError, exc, exc.__traceback__)
+    record = logging.LogRecord(
+        "marten.x", logging.ERROR, __file__, 1, "got %s", (SECRET,), exc_info, sinfo=SECRET
+    )
+    masked_record(secrets, record)
+    assert (record.msg, record.args) == (UNMASKABLE_MESSAGE, None)
+    assert record.exc_text == UNMASKABLE_MESSAGE
+    assert record.stack_info is None
+    assert SECRET not in logging.Formatter().format(record)
 
 
 def test_masked_app_log_masks_root_handlers_until_exit() -> None:
