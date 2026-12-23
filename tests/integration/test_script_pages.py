@@ -258,6 +258,11 @@ async def test_run_list_shows_runs_of_every_script(panel: Panel) -> None:
     assert html.index(f">#{backup}</a>") < html.index(f">#{hello}</a>")
     assert f'<a href="{PREFIX}/scripts/hello">hello</a>' in html
     assert f'hx-get="{PREFIX}/partials/runs"' in html
+    # The filters are a form in a search landmark; Pico styles role="search" as a pill group.
+    assert "<search>" in html
+    assert 'role="search"' not in html
+    # Phones show every run as a card whose cells are named by data-label.
+    assert '<td data-label="Trigger">Manual</td>' in html
     fragment = await panel.client.get(f"{PREFIX}/partials/runs")
     assert fragment.status_code == 200
     assert f">#{hello}</a>" in fragment.text

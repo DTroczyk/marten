@@ -3,9 +3,9 @@
 {% block content %}
 {% from "_labels.html" import run_status with context %}
 <h1>{{ _("Runs") }}</h1>
-<form method="get" action="{{ url_path('run_list') }}" class="run-filters" role="search"
-      aria-label="{{ _('Filter runs') }}">
-  <div class="grid">
+<search>
+  <form method="get" action="{{ url_path('run_list') }}" class="run-filters"
+        aria-label="{{ _('Filter runs') }}">
     <label for="filter-script">
       {{ _("Script") }}
       <select id="filter-script" name="script">
@@ -24,11 +24,13 @@
         {% endfor %}
       </select>
     </label>
-  </div>
-  <button type="submit">{{ _("Filter") }}</button>
-  {% if filters.active %}
-  <a href="{{ url_path('run_list') }}">{{ _("Clear filters") }}</a>
-  {% endif %}
-</form>
+    <div class="form-actions">
+      <button type="submit">{{ _("Filter") }}</button>
+      {% if filters.active %}
+      <a href="{{ url_path('run_list') }}">{{ _("Clear filters") }}</a>
+      {% endif %}
+    </div>
+  </form>
+</search>
 {% include "_runs.html" %}
 {% endblock %}

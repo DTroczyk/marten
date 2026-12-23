@@ -6,6 +6,8 @@
   <meta name="color-scheme" content="light dark">
   <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false}'>
   <title>{% block title %}Marten{% endblock %}</title>
+  <link rel="icon" href="{{ url_path('static', path='icons/favicon.ico') }}" sizes="16x16 32x32 48x48">
+  <link rel="apple-touch-icon" href="{{ url_path('static', path='icons/apple-touch-icon.png') }}">
   <link rel="stylesheet" href="{{ url_path('static', path='vendor/pico/pico.min.css') }}">
   <link rel="stylesheet" href="{{ url_path('static', path='css/app.css') }}">
   <script src="{{ url_path('static', path='vendor/htmx/htmx.min.js') }}" defer></script>
@@ -13,7 +15,7 @@
 <body{% if csrf_token %} hx-headers='{{ {"X-CSRF-Token": csrf_token} | tojson }}'{% endif %}>
   {% if signed_in %}
   {% set section = section | default("") %}
-  <header class="container">
+  <header class="page">
     <nav class="site-nav" aria-label="{{ _('Main navigation') }}">
       <ul>
         <li><a href="{{ url_path('home') }}" class="brand">Marten</a></li>
@@ -31,10 +33,10 @@
     </nav>
   </header>
   {% endif %}
-  <main class="container">
+  <main class="page">
     {% block content %}{% endblock %}
   </main>
-  <footer class="container">
+  <footer class="page">
     <form method="post" action="{{ url_path('set_language') }}" class="language-switcher"
           aria-labelledby="language-switcher-label">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
