@@ -1,12 +1,23 @@
-"""Login rate limiting per client IP, backed by the ``login_attempts`` table (spec §7).
+"""Login rate limiting, backed by the ``login_attempts`` table (spec §7).
 
 Only failed attempts are recorded. A successful login does not clear earlier failures; they
-simply expire with the window. The rule stays "at most 5 failures per 15 minutes per IP"
-without exceptions, also when several clients share one address (NAT, a proxy).
+simply expire with the window. The rule stays "at most 5 failures per 15 minutes per client"
+without exceptions, also when several clients share one address (NAT, a proxy). A client is
+its IPv4 address or, for IPv6, its /64 network (see :func:`rate_limit_key`), because one IPv6
+host usually controls a whole /64 and could otherwise rotate through fresh addresses.
+
+Attempts are checked one at a time through a :class:`LoginGate`. At most
+:data:`MAX_WAITING_LOGINS` attempts may wait for their turn; any further attempt is turned
+away at once instead of queueing without bound. There is deliberately no global ceiling on
+failures: it would let anyone lock the owner out.
 """
 
+import asyncio
 import math
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from ipaddress import IPv6Address, IPv6Network, ip_address
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,16 +27,46 @@ from marten.db.models import LoginAttempt
 MAX_FAILED_ATTEMPTS = 5
 WINDOW = timedelta(minutes=15)
 
+IPV6_PREFIX_LENGTH = 64
+"""IPv6 clients are limited per network of this prefix length (the usual end-site subnet)."""
 
-async def retry_after(session: AsyncSession, client_ip: str, now: datetime) -> int | None:
-    """Return seconds until ``client_ip`` may try again, or ``None`` when it may try now.
+MAX_WAITING_LOGINS = 4
+"""Attempts that may wait while another one is checked; more get 429 straight away."""
+
+LOGIN_BUSY_RETRY_AFTER = 3
+"""``Retry-After`` seconds for an attempt turned away because too many are waiting."""
+
+
+def rate_limit_key(client_ip: str) -> str:
+    """Return the key under which failures of ``client_ip`` are counted.
+
+    IPv4 addresses are used as they are, IPv4-mapped IPv6 addresses (``::ffff:192.0.2.1``)
+    as their IPv4 address, and other IPv6 addresses as their /64 network
+    (``2001:db8:1:2::/64``). A value that is not an IP address is used unchanged.
+    """
+    try:
+        address = ip_address(client_ip)
+    except ValueError:
+        return client_ip
+    if not isinstance(address, IPv6Address):
+        return str(address)
+    if address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    host_bits = address.max_prefixlen - IPV6_PREFIX_LENGTH
+    # Built from the integer value, so a zone index (``fe80::1%eth0``) is dropped.
+    network = IPv6Network((int(address) >> host_bits << host_bits, IPV6_PREFIX_LENGTH))
+    return str(network)
+
+
+async def retry_after(session: AsyncSession, key: str, now: datetime) -> int | None:
+    """Return seconds until client ``key`` may try again, or ``None`` when it may try now.
 
     The client is blocked while it has :data:`MAX_FAILED_ATTEMPTS` failures within
     :data:`WINDOW`; it may try again once the oldest of those leaves the window.
     """
     result = await session.execute(
         select(LoginAttempt.attempted_at)
-        .where(LoginAttempt.client_ip == client_ip, LoginAttempt.attempted_at > now - WINDOW)
+        .where(LoginAttempt.client_ip == key, LoginAttempt.attempted_at > now - WINDOW)
         .order_by(LoginAttempt.attempted_at.desc())
         .limit(MAX_FAILED_ATTEMPTS)
     )
@@ -36,7 +77,48 @@ async def retry_after(session: AsyncSession, client_ip: str, now: datetime) -> i
     return max(1, math.ceil(remaining.total_seconds()))
 
 
-async def record_failure(session: AsyncSession, client_ip: str, now: datetime) -> None:
-    """Store a failed attempt and delete attempts that have left the window (not committed)."""
-    session.add(LoginAttempt(client_ip=client_ip, attempted_at=now))
+async def record_failure(session: AsyncSession, key: str, now: datetime) -> None:
+    """Store a failed attempt of client ``key`` and drop expired attempts (not committed)."""
+    session.add(LoginAttempt(client_ip=key, attempted_at=now))
     await session.execute(delete(LoginAttempt).where(LoginAttempt.attempted_at <= now - WINDOW))
+
+
+class LoginQueueFull(Exception):
+    """Raised when a login attempt arrives while too many are already waiting."""
+
+
+class LoginGate:
+    """Lets login attempts through one at a time, with a bounded number waiting.
+
+    One at a time keeps the rate limit check, the verification and the record of a failure
+    from interleaving, and runs only one argon2 verification (64 MiB) at once.
+    """
+
+    def __init__(self, max_waiting: int = MAX_WAITING_LOGINS) -> None:
+        self._lock = asyncio.Lock()
+        self._max_waiting = max_waiting
+        self._waiting = 0
+
+    @property
+    def waiting(self) -> int:
+        """Number of attempts currently waiting for their turn."""
+        return self._waiting
+
+    @asynccontextmanager
+    async def turn(self) -> AsyncIterator[None]:
+        """Wait for the turn of this attempt and hold it inside the ``async with`` block.
+
+        Raises :class:`LoginQueueFull` at once when ``max_waiting`` attempts already wait.
+        An attempt cancelled while waiting (the client went away) leaves the queue.
+        """
+        if self._waiting >= self._max_waiting:
+            raise LoginQueueFull
+        self._waiting += 1
+        try:
+            await self._lock.acquire()
+        finally:
+            self._waiting -= 1
+        try:
+            yield
+        finally:
+            self._lock.release()

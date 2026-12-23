@@ -17,7 +17,13 @@ from fastapi.routing import APIRoute, iter_route_contexts
 from sqlalchemy import select
 from starlette.routing import Mount
 
-from marten.auth.ratelimit import MAX_FAILED_ATTEMPTS, WINDOW
+from marten.auth.ratelimit import (
+    LOGIN_BUSY_RETRY_AFTER,
+    MAX_FAILED_ATTEMPTS,
+    MAX_WAITING_LOGINS,
+    WINDOW,
+    LoginGate,
+)
 from marten.auth.sessions import (
     LOGIN_FORM_COOKIE,
     LOGIN_FORM_MAX_AGE,
@@ -32,6 +38,7 @@ from marten.events import lifecycle
 from marten.events.model import EventType
 from marten.events.sinks import SinkType
 from marten.main import create_app
+from marten.web import login
 from marten.web.security import (
     CSRF_HEADER,
     PUBLIC_FORM_MAX_BODY_BYTES,
@@ -560,6 +567,8 @@ async def test_five_failures_block_the_client_ip(auth_env: pytest.MonkeyPatch) -
 
 async def test_concurrent_guesses_cannot_exceed_the_limit(auth_env: pytest.MonkeyPatch) -> None:
     app = new_app()
+    # Room for every guess in the login queue, so that only the rate limit turns them away.
+    app.state.login_gate = LoginGate(max_waiting=3 * MAX_FAILED_ATTEMPTS)
     async with running(app) as client:
         token = csrf_token_in((await client.get("/login")).text)
         data = {"csrf_token": token, "password": WRONG_PASSWORD}
@@ -609,6 +618,84 @@ async def test_forwarded_for_from_untrusted_peer_is_ignored(
         assert await attempts(app) == [PEER] * MAX_FAILED_ATTEMPTS
         blocked = await submit_password(client, headers={"X-Forwarded-For": "198.51.100.99"})
     assert blocked.status_code == 429
+
+
+async def test_ipv6_clients_share_the_limit_per_64(auth_env: pytest.MonkeyPatch) -> None:
+    auth_env.setenv("TRUSTED_PROXIES", PEER)
+    app = new_app()
+    async with running(app) as client:
+        for index in range(MAX_FAILED_ATTEMPTS):
+            rotated = {"X-Forwarded-For": f"2001:db8:1:2::{index + 1:x}"}
+            assert (
+                await submit_password(client, password=WRONG_PASSWORD, headers=rotated)
+            ).status_code == 401
+        assert await attempts(app) == ["2001:db8:1:2::/64"] * MAX_FAILED_ATTEMPTS
+        same_64 = {"X-Forwarded-For": "2001:db8:1:2:aaaa:bbbb:cccc:dddd"}
+        assert (await submit_password(client, headers=same_64)).status_code == 429
+        other_64 = {"X-Forwarded-For": "2001:db8:1:3::1"}
+        assert (await submit_password(client, headers=other_64)).status_code == 303
+
+
+async def test_ipv4_mapped_ipv6_client_counts_as_its_ipv4_address(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    auth_env.setenv("TRUSTED_PROXIES", PEER)
+    app = new_app()
+    async with running(app) as client:
+        mapped = {"X-Forwarded-For": "::ffff:198.51.100.7"}
+        await submit_password(client, password=WRONG_PASSWORD, headers=mapped)
+        assert await attempts(app) == ["198.51.100.7"]
+
+
+async def test_ipv6_failure_logs_and_reports_the_real_address(
+    auth_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    auth_env.setenv("TRUSTED_PROXIES", PEER)
+    app = new_app()
+    async with running(app) as client:
+        with caplog.at_level(logging.WARNING, logger="marten.web.login"):
+            await submit_password(
+                client, password=WRONG_PASSWORD, headers={"X-Forwarded-For": "2001:db8::7"}
+            )
+    assert "Failed login from 2001:db8::7" in caplog.text
+
+
+async def test_login_queue_is_bounded(
+    auth_env: pytest.MonkeyPatch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = asyncio.Event()
+
+    async def slow_verify(_password_hash: str, _password: str) -> bool:
+        await release.wait()
+        return False
+
+    monkeypatch.setattr(login, "verify_password", slow_verify)
+    app = new_app()
+    gate: LoginGate = app.state.login_gate
+    async with running(app) as client:
+        token = csrf_token_in((await client.get("/login")).text)
+        data = {"csrf_token": token, "password": WRONG_PASSWORD}
+        queued = [
+            asyncio.create_task(client.post("/login", data=data))
+            for _ in range(1 + MAX_WAITING_LOGINS)
+        ]
+        for _ in range(1000):
+            if gate.waiting == MAX_WAITING_LOGINS:
+                break
+            await asyncio.sleep(0.001)
+        assert gate.waiting == MAX_WAITING_LOGINS
+
+        busy = await client.post("/login", data=data)
+        assert busy.status_code == 429
+        assert busy.headers["retry-after"] == str(LOGIN_BUSY_RETRY_AFTER)
+        assert "Too many sign-in attempts at once" in busy.text
+
+        release.set()
+        statuses = [response.status_code for response in await asyncio.gather(*queued)]
+        assert statuses == [401] * (1 + MAX_WAITING_LOGINS)
+        assert gate.waiting == 0
+        # The turned-away attempt was not checked, so it is not a recorded failure.
+        assert len(await attempts(app)) == 1 + MAX_WAITING_LOGINS
 
 
 # --- route protection --------------------------------------------------------------------

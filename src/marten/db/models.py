@@ -115,7 +115,11 @@ class ScheduledRun(Base):
 
 
 class LoginAttempt(Base):
-    """A login attempt, kept for rate limiting per client IP."""
+    """A failed login attempt, kept for rate limiting.
+
+    ``client_ip`` holds the rate limit key of the client: an IP address or, for IPv6, its /64
+    network (``auth.ratelimit.rate_limit_key``).
+    """
 
     __tablename__ = "login_attempts"
     __table_args__ = (
