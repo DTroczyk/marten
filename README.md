@@ -125,6 +125,10 @@ docker compose up -d
 
 The database is migrated automatically at startup. Back up `./data` before upgrading.
 
+### Stopping and restarting
+
+When the container stops (`docker compose stop`, `down`, `up -d` with a new image, or a host reboot), Marten closes open live-log views, marks active and queued runs `interrupted` and ends their scripts: SIGTERM to the run's process group, then SIGKILL 3 seconds later. A local run is usually stopped within a few seconds. Stopping a host run sends `kill` over SSH, which can take longer when the host is slow or unreachable (up to about 45 seconds in the worst case), so the example `compose.yaml` sets `stop_grace_period: 1m`; with `docker run`, pass `--stop-timeout 60`. With Docker's default of 10 seconds a slow stop is cut short by SIGKILL, and a host script may keep running on the host.
+
 ## Images
 
 Images are published to the GitHub Container Registry for every version tag ([ADR 0009](docs/adr/0009-image-distribution.md)), starting with `0.1.0`; pre-releases (`beta`) start with 0.2.0.

@@ -153,3 +153,43 @@ async def test_cancelling_a_waiting_stream_unsubscribes(tmp_path: Path) -> None:
         await waiting
     assert run.broker.subscriber_count == 0
     await run.end()
+
+
+async def test_a_waiting_stream_ends_when_stop_is_set(tmp_path: Path) -> None:
+    run = Run(tmp_path / "log.txt")
+    await run.emit("hello")
+    stop = asyncio.Event()
+    stream = follow_log(run.writer.path, run.live, heartbeat=5, stop=stop)
+    assert await anext(stream) == (formatted(1, "hello"),)
+    waiting = asyncio.ensure_future(collect(stream))
+    await asyncio.sleep(0.05)
+    stop.set()
+    # No StreamEnd: the run has not ended, the browser reconnects to the next server.
+    assert await asyncio.wait_for(waiting, 5) == []
+    assert run.broker.subscriber_count == 0
+    await run.emit("after stop")
+    await run.end()
+
+
+async def test_a_stream_opened_after_stop_sends_only_the_file(tmp_path: Path) -> None:
+    run = Run(tmp_path / "log.txt")
+    await run.emit("hello")
+    stop = asyncio.Event()
+    stop.set()
+    items = await collect(follow_log(run.writer.path, run.live, heartbeat=5, stop=stop))
+    assert items == [(formatted(1, "hello"),)]
+    assert run.broker.subscriber_count == 0
+    await run.end()
+
+
+async def test_lines_that_arrive_before_stop_are_delivered(tmp_path: Path) -> None:
+    run = Run(tmp_path / "log.txt")
+    stop = asyncio.Event()
+    stream = follow_log(run.writer.path, run.live, heartbeat=5, stop=stop)
+    waiting = asyncio.ensure_future(anext(stream))
+    await asyncio.sleep(0.05)
+    await run.emit("line")
+    assert await asyncio.wait_for(waiting, 5) == (formatted(1, "line"),)
+    stop.set()
+    assert await collect(stream) == []
+    await run.end()

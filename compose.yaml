@@ -7,6 +7,9 @@ services:
     image: ghcr.io/dtroczyk/marten:0.1.0
     container_name: marten
     restart: unless-stopped
+    # On stop, active runs get SIGTERM and a grace period before the app exits; host runs over
+    # SSH can take longer than Docker's default 10 s (README, "Stopping and restarting").
+    stop_grace_period: 1m
     ports:
       - "8000:8000"
     environment:

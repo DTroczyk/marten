@@ -1,6 +1,7 @@
 """Following a run's log: the file first, then the lines of the active run (spec §3, §8)."""
 
 import asyncio
+from asyncio import FIRST_COMPLETED
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from enum import Enum
@@ -77,8 +78,31 @@ def _ready_lines(
     return lines, None
 
 
+async def _next_item(
+    queue: Subscription, stop: asyncio.Event, heartbeat: float
+) -> OutputLine | StreamEnd | Keepalive | None:
+    """The next item of ``queue``, :data:`KEEPALIVE` after ``heartbeat`` seconds without
+    one, or ``None`` once ``stop`` is set."""
+    if stop.is_set():
+        return None
+    item = asyncio.ensure_future(queue.get())
+    stopped = asyncio.ensure_future(stop.wait())
+    try:
+        await asyncio.wait({item, stopped}, timeout=heartbeat, return_when=FIRST_COMPLETED)
+    finally:
+        item.cancel()
+        stopped.cancel()
+    if item.done() and not item.cancelled():
+        return item.result()
+    return None if stop.is_set() else KEEPALIVE
+
+
 async def follow_log(
-    path: Path, live: LiveLog | None, *, heartbeat: float = HEARTBEAT_INTERVAL
+    path: Path,
+    live: LiveLog | None,
+    *,
+    heartbeat: float = HEARTBEAT_INTERVAL,
+    stop: asyncio.Event | None = None,
 ) -> AsyncGenerator[LogItem]:
     """The lines of a run's log, then the end of the run.
 
@@ -88,8 +112,10 @@ async def follow_log(
     did not contain, so no line is missed or repeated. It yields :data:`KEEPALIVE` after
     ``heartbeat`` seconds without lines and ends with ``StreamEnd.CLOSED`` when the run
     ends, or ``StreamEnd.OVERFLOW`` when this reader fell behind and should start again.
-    Closing the generator unsubscribes.
+    Once ``stop`` is set (the server is shutting down) it ends without a
+    :class:`StreamEnd`, as the run has not ended. Closing the generator unsubscribes.
     """
+    stop = stop if stop is not None else asyncio.Event()
     if live is None:
         text = await asyncio.to_thread(load_log, path)
         for batch in _batches(_file_lines(text or "")):
@@ -102,9 +128,10 @@ async def follow_log(
         for batch in _batches(_file_lines(text)):
             yield batch
         while True:
-            try:
-                item = await asyncio.wait_for(queue.get(), heartbeat)
-            except TimeoutError:
+            item = await _next_item(queue, stop, heartbeat)
+            if item is None:
+                return
+            if item is KEEPALIVE:
                 yield KEEPALIVE
                 continue
             if isinstance(item, StreamEnd):
