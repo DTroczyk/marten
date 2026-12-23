@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-23 16:53+0000\n"
+"POT-Creation-Date: 2026-12-23 16:57+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -16,6 +16,42 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.19.0\n"
+
+#: src/marten/web/cron_text.py
+#, python-format
+msgid "every day at %(time)s"
+msgstr ""
+
+#: src/marten/web/cron_text.py
+#, python-format
+msgid "on weekdays at %(time)s"
+msgstr ""
+
+#: src/marten/web/cron_text.py
+#, python-format
+msgid "every week on %(days)s at %(time)s"
+msgstr ""
+
+#: src/marten/web/cron_text.py
+#, python-format
+msgid "every month on day %(day)s at %(time)s"
+msgstr ""
+
+#: src/marten/web/cron_text.py
+msgid "every minute"
+msgstr ""
+
+#: src/marten/web/cron_text.py
+#, python-format
+msgid "every %(num)s minute"
+msgid_plural "every %(num)s minutes"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/marten/web/cron_text.py
+#, python-format
+msgid "every hour at minute %(minute)s"
+msgstr ""
 
 #: src/marten/web/templates/_labels.html
 msgid "Queued"
@@ -49,7 +85,9 @@ msgstr ""
 msgid "Manual"
 msgstr ""
 
-#: src/marten/web/templates/_labels.html src/marten/web/templates/script.html
+#: src/marten/web/templates/_labels.html
+#: src/marten/web/templates/_script_list.html
+#: src/marten/web/templates/script.html
 msgid "Schedule"
 msgstr ""
 
@@ -310,6 +348,11 @@ msgid "Target"
 msgstr ""
 
 #: src/marten/web/templates/_script_list.html
+#: src/marten/web/templates/script.html
+msgid "Manual runs only"
+msgstr ""
+
+#: src/marten/web/templates/_script_list.html
 msgid "Last run"
 msgstr ""
 
@@ -495,10 +538,6 @@ msgstr ""
 #: src/marten/web/templates/script.html
 #, python-format
 msgid "time zone %(name)s"
-msgstr ""
-
-#: src/marten/web/templates/script.html
-msgid "Manual runs only"
 msgstr ""
 
 #: src/marten/web/templates/script.html

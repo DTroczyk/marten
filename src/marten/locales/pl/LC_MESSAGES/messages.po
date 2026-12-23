@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-23 16:53+0000\n"
+"POT-Creation-Date: 2026-12-23 16:57+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -17,6 +17,43 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.19.0\n"
+
+#: src/marten/web/cron_text.py
+#, python-format
+msgid "every day at %(time)s"
+msgstr "codziennie o %(time)s"
+
+#: src/marten/web/cron_text.py
+#, python-format
+msgid "on weekdays at %(time)s"
+msgstr "w dni robocze o %(time)s"
+
+#: src/marten/web/cron_text.py
+#, python-format
+msgid "every week on %(days)s at %(time)s"
+msgstr "co tydzień (%(days)s) o %(time)s"
+
+#: src/marten/web/cron_text.py
+#, python-format
+msgid "every month on day %(day)s at %(time)s"
+msgstr "co miesiąc, %(day)s. dnia o %(time)s"
+
+#: src/marten/web/cron_text.py
+msgid "every minute"
+msgstr "co minutę"
+
+#: src/marten/web/cron_text.py
+#, python-format
+msgid "every %(num)s minute"
+msgid_plural "every %(num)s minutes"
+msgstr[0] "co %(num)s minutę"
+msgstr[1] "co %(num)s minuty"
+msgstr[2] "co %(num)s minut"
+
+#: src/marten/web/cron_text.py
+#, python-format
+msgid "every hour at minute %(minute)s"
+msgstr "co godzinę w minucie %(minute)s"
 
 #: src/marten/web/templates/_labels.html
 msgid "Queued"
@@ -50,7 +87,9 @@ msgstr "Przerwane"
 msgid "Manual"
 msgstr "Ręcznie"
 
-#: src/marten/web/templates/_labels.html src/marten/web/templates/script.html
+#: src/marten/web/templates/_labels.html
+#: src/marten/web/templates/_script_list.html
+#: src/marten/web/templates/script.html
 msgid "Schedule"
 msgstr "Harmonogram"
 
@@ -327,6 +366,11 @@ msgid "Target"
 msgstr "Cel"
 
 #: src/marten/web/templates/_script_list.html
+#: src/marten/web/templates/script.html
+msgid "Manual runs only"
+msgstr "Tylko ręczne uruchomienia"
+
+#: src/marten/web/templates/_script_list.html
 msgid "Last run"
 msgstr "Ostatnie uruchomienie"
 
@@ -520,10 +564,6 @@ msgstr "Wyczyść filtry"
 #, python-format
 msgid "time zone %(name)s"
 msgstr "strefa czasowa %(name)s"
-
-#: src/marten/web/templates/script.html
-msgid "Manual runs only"
-msgstr "Tylko ręczne uruchomienia"
 
 #: src/marten/web/templates/script.html
 msgid "This script cannot run until its script.yaml is fixed:"

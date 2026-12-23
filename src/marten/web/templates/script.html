@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ name }} · Marten{% endblock %}
 {% block content %}
-{% from "_labels.html" import run_target, timestamp with context %}
+{% from "_labels.html" import cron_schedule, run_target, timestamp with context %}
 {% set manifest = entry.manifest %}
 <article>
   <hgroup>
@@ -18,7 +18,7 @@
     <dt>{{ _("Schedule") }}</dt>
     <dd>
       {% if manifest.schedule.cron %}
-      <code>{{ manifest.schedule.cron }}</code>
+      {{ cron_schedule(manifest.schedule.cron) }}
       <small>({{ _("time zone %(name)s", name=timezone) }})</small>
       {% else %}
       {{ _("Manual runs only") }}

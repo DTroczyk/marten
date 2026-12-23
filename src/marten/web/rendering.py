@@ -9,6 +9,7 @@ from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
 from marten.auth.sessions import SessionData, SessionManager
+from marten.web.cron_text import install_cron_text
 from marten.web.formatting import install_formatting
 from marten.web.i18n import I18n, install_translations
 from marten.web.urls import MAX_REDIRECT_LENGTH, url_path
@@ -27,7 +28,8 @@ def create_templates() -> Jinja2Templates:
     """Build the template renderer.
 
     Templates get ``url_path()`` for every app URL, gettext for UI text and filters that
-    format dates, times, durations and numbers for the request's language.
+    format dates, times, durations and numbers and describe cron expressions in the
+    request's language.
     """
     env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(TEMPLATES_DIR),
@@ -37,6 +39,7 @@ def create_templates() -> Jinja2Templates:
     env.globals["url_path"] = _url_path
     install_translations(env)
     install_formatting(env)
+    install_cron_text(env)
     return Jinja2Templates(env=env)
 
 

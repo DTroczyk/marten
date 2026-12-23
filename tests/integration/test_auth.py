@@ -149,6 +149,20 @@ async def test_login_page_sets_a_login_form_cookie(auth_env: pytest.MonkeyPatch)
     assert SESSION_COOKIE not in response.headers["set-cookie"]
 
 
+async def test_login_form_has_a_hidden_username_for_password_managers(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    async with running(new_app()) as client:
+        page = await client.get("/login")
+        assert (
+            '<input type="text" name="username" value="marten" autocomplete="username" hidden>'
+        ) in page.text
+        # The form sends it like a browser does; the login ignores it.
+        response = await submit_password(client, username="marten", next="/runs")
+    assert response.status_code == 303
+    assert response.headers["location"] == "/runs"
+
+
 async def test_login_page_keeps_an_existing_login_form_cookie(
     auth_env: pytest.MonkeyPatch,
 ) -> None:

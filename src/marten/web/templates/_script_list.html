@@ -1,5 +1,5 @@
 {#- The script cards, polled for changes; context: scripts -#}
-{% from "_labels.html" import status_badge, run_target, timestamp with context %}
+{% from "_labels.html" import cron_schedule, status_badge, run_target, timestamp with context %}
 <div id="script-list" hx-get="{{ url_path('script_list_fragment') }}" hx-trigger="every 15s"
      hx-swap="outerHTML">
   {% if scripts %}
@@ -19,6 +19,10 @@
         <dl class="facts">
           <dt>{{ _("Target") }}</dt>
           <dd>{% if manifest %}{{ run_target(manifest.run.target) }}{% else %}—{% endif %}</dd>
+          {% if manifest %}
+          <dt>{{ _("Schedule") }}</dt>
+          <dd>{% if manifest.schedule.cron %}{{ cron_schedule(manifest.schedule.cron) }}{% else %}{{ _("Manual runs only") }}{% endif %}</dd>
+          {% endif %}
           <dt>{{ _("Last run") }}</dt>
           <dd>
             {% if script.last_run %}
