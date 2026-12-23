@@ -56,7 +56,7 @@ WRONG_PASSWORD = "wrong"  # noqa: S105  # test-only password
 PASSWORD_HASH = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1).hash(PASSWORD)
 OTHER_PASSWORD_HASH = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1).hash("other")
 PEER = "203.0.113.5"
-PUBLIC_PATHS = {"/login", "/language", "/health"}
+PUBLIC_PATHS = {"/login", "/language", "/health", "/favicon.ico"}
 
 _CSRF_FIELD_RE = re.compile(r'name="csrf_token" value="([^"]+)"')
 
@@ -1012,6 +1012,24 @@ async def test_every_route_except_public_ones_requires_authentication(
 async def test_health_stays_public(auth_env: pytest.MonkeyPatch) -> None:
     async with running(new_app()) as client:
         assert (await client.get("/health")).status_code == 200
+
+
+async def test_icons_are_public_and_linked_under_the_base_path(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    auth_env.setenv("BASE_PATH", "/marten")
+    async with running(new_app()) as client:
+        page = await client.get("/marten/login")
+        assert 'rel="icon" href="/marten/static/icons/favicon.ico"' in page.text
+        touch_link = 'rel="apple-touch-icon" href="/marten/static/icons/apple-touch-icon.png"'
+        assert touch_link in page.text
+        root = await client.get("/marten/favicon.ico")
+        linked = await client.get("/marten/static/icons/favicon.ico")
+        touch = await client.get("/marten/static/icons/apple-touch-icon.png")
+    assert root.status_code == linked.status_code == touch.status_code == 200
+    assert root.headers["content-type"] == "image/vnd.microsoft.icon"
+    assert root.content == linked.content
+    assert touch.headers["content-type"] == "image/png"
 
 
 def test_proxy_mode_is_not_available_yet(auth_env: pytest.MonkeyPatch) -> None:

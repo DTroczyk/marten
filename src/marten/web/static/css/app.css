@@ -1,5 +1,13 @@
 /* Marten styles on top of Pico.css. Mobile-first: the defaults target small screens. */
 
+/* Page width: header, content and footer share one width, wide enough for the run tables. */
+.page {
+  width: 100%;
+  max-width: 75rem;
+  margin-inline: auto;
+  padding-inline: var(--pico-spacing);
+}
+
 .narrow {
   max-width: 24rem;
   margin: 2rem auto;
@@ -136,10 +144,6 @@
   overflow-wrap: anywhere;
 }
 
-.runs td {
-  white-space: nowrap;
-}
-
 /* One-time runs: the cancel button sits on the line of its run. */
 .one-time-runs .inline-form {
   display: inline;
@@ -159,10 +163,144 @@
   overflow-wrap: anywhere;
 }
 
-.run-filters .grid {
-  margin-bottom: 0;
-}
-
 .rerun-form button {
   width: auto;
+}
+
+/* Buttons next to each other below a form, at their natural width. */
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-bottom: var(--pico-spacing);
+}
+
+.form-actions button {
+  width: auto;
+  margin: 0;
+}
+
+/* Run filters: stacked on phones, one row with the button on wider screens. */
+@media (min-width: 768px) {
+  .run-filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+    align-items: end;
+    gap: 0 var(--pico-spacing);
+  }
+}
+
+/* Run tables: one card per run on phones (status and run first), a table from 600 px. */
+.run-table thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.run-table,
+.run-table tbody {
+  display: block;
+}
+
+.run-table tr {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.25rem 1rem;
+  padding: 0.75rem var(--pico-spacing);
+  border-bottom: var(--pico-border-width) solid var(--pico-table-border-color);
+}
+
+.run-table td {
+  display: grid;
+  grid-template-columns: minmax(6rem, max-content) 1fr;
+  gap: 1rem;
+  grid-column: 1 / -1;
+  padding: 0;
+  border: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Stripes on the rows, not the cells, so the gaps between the cells of a card match. */
+.run-table.striped tbody tr:nth-child(odd) {
+  background-color: var(--pico-table-row-stripped-background-color);
+}
+
+.run-table.striped tbody tr:nth-child(odd) td {
+  background-color: transparent;
+}
+
+.run-table td::before {
+  content: attr(data-label);
+  color: var(--pico-muted-color);
+}
+
+.run-table td.run-status,
+.run-table td.run-id {
+  display: block;
+  grid-row: 1;
+  font-weight: bold;
+}
+
+.run-table td.run-status {
+  grid-column: 1;
+}
+
+.run-table td.run-id {
+  grid-column: 2;
+}
+
+.run-table td.run-status::before,
+.run-table td.run-id::before {
+  content: none;
+}
+
+@media (min-width: 600px) {
+  .run-table {
+    display: table;
+  }
+
+  .run-table th {
+    padding-inline: calc(var(--pico-spacing) / 2);
+  }
+
+  .run-table thead {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+  }
+
+  .run-table tbody {
+    display: table-row-group;
+  }
+
+  .run-table tr {
+    display: table-row;
+    padding: 0;
+    border: 0;
+  }
+
+  .run-table td,
+  .run-table td.run-status,
+  .run-table td.run-id {
+    display: table-cell;
+    padding: calc(var(--pico-spacing) / 2);
+    border-bottom: var(--pico-border-width) solid var(--pico-table-border-color);
+    font-weight: normal;
+    white-space: nowrap;
+    overflow-wrap: normal;
+  }
+
+  .run-table td.run-script {
+    white-space: normal;
+  }
+
+  .run-table td::before {
+    content: none;
+  }
 }

@@ -28,7 +28,7 @@ from marten.runner.hosts import hosts_from_settings
 from marten.runner.secrets import SECRETS_FILE, SecretsEnvProvider
 from marten.runner.service import RunService
 from marten.scheduler.service import Scheduler
-from marten.web import health, language, login, scripts
+from marten.web import health, icons, language, login, scripts
 from marten.web import runs as run_pages
 from marten.web.errors import UnhandledErrorMiddleware
 from marten.web.i18n import I18n
@@ -152,6 +152,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     prefix = settings.base_path
     app.include_router(health.router, prefix=prefix)
+    app.include_router(icons.router, prefix=prefix)
     app.include_router(login.router, prefix=prefix)
     app.include_router(language.router, prefix=prefix)
     app.include_router(scripts.router, prefix=prefix)
