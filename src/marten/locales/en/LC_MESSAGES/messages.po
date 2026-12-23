@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-23 16:03+0000\n"
+"POT-Creation-Date: 2026-12-23 16:04+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -83,6 +83,10 @@ msgstr ""
 
 #: src/marten/web/templates/_labels.html
 msgid "Remove the NUL characters."
+msgstr ""
+
+#: src/marten/web/templates/_labels.html
+msgid "Remove the characters that are not valid text."
 msgstr ""
 
 #: src/marten/web/templates/_labels.html

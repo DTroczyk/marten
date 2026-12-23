@@ -22,6 +22,7 @@ from marten.manifest.model import (
     ScriptManifest,
     SelectParam,
     TextareaParam,
+    has_lone_surrogate,
 )
 from marten.runner.errors import RunStartError
 
@@ -54,6 +55,8 @@ class ParamErrorCode(StrEnum):
     NOT_FINITE = "not_finite"
     NOT_TEXT = "not_text"
     NUL_CHARACTER = "nul_character"
+    INVALID_TEXT = "invalid_text"
+    """The text contains a lone surrogate (U+D800 to U+DFFF), which is not valid Unicode."""
     NOT_AN_OPTION = "not_an_option"
     TOO_LONG = "too_long"
     TOTAL_TOO_LONG = "total_too_long"
@@ -69,6 +72,7 @@ _DESCRIPTIONS: Final = MappingProxyType(
         ParamErrorCode.NOT_FINITE: "must be a finite number",
         ParamErrorCode.NOT_TEXT: "must be text",
         ParamErrorCode.NUL_CHARACTER: "must not contain NUL characters",
+        ParamErrorCode.INVALID_TEXT: "must not contain lone surrogates (U+D800 to U+DFFF)",
         ParamErrorCode.NOT_AN_OPTION: "must be one of the options",
         ParamErrorCode.TOO_LONG: f"must not be longer than {MAX_VALUE_BYTES // 1024} KiB",
         ParamErrorCode.TOTAL_TOO_LONG: (
@@ -114,8 +118,8 @@ class InvalidParamsError(RunStartError):
 
 
 def _utf8_length(text: str) -> int:
-    # surrogatepass: a lone surrogate (possible in JSON input) is measured, not an error.
-    return len(text.encode("utf-8", "surrogatepass"))
+    # Values with lone surrogates are rejected before their length is measured.
+    return len(text.encode())
 
 
 def _is_blank(value: ParamValue | None) -> bool:
@@ -140,6 +144,8 @@ def _check_value(param: Param, value: ParamValue | None) -> ParamErrorCode | Non
         return None if math.isfinite(value) else ParamErrorCode.NOT_FINITE
     if not isinstance(value, str):
         return ParamErrorCode.NOT_TEXT
+    if has_lone_surrogate(value):
+        return ParamErrorCode.INVALID_TEXT
     if _utf8_length(value) > MAX_VALUE_BYTES:
         return ParamErrorCode.TOO_LONG
     if "\0" in value:
@@ -183,9 +189,10 @@ def resolve_params(
     Parameters that are not given take their default; checkboxes without one are
     ``False``. Optional parameters without a value, or with blank text, become ``""`` (the
     variable is always set). Raises :class:`InvalidParamsError` listing unknown names,
-    wrong types, values outside a select's options, infinite numbers, text longer than
-    :data:`MAX_VALUE_BYTES`, values longer than :data:`MAX_TOTAL_BYTES` together, missing
-    required parameters and unchecked required checkboxes.
+    wrong types, values outside a select's options, infinite numbers, text with NUL
+    characters or lone surrogates, text longer than :data:`MAX_VALUE_BYTES`, values longer
+    than :data:`MAX_TOTAL_BYTES` together, missing required parameters and unchecked
+    required checkboxes.
     """
     resolved, errors = _resolve(manifest, given)
     if errors:

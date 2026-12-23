@@ -205,7 +205,7 @@ How values are checked (the same for every trigger: run form, "Run again", cron 
 - In the run form an unchecked checkbox is `false` whatever its default, and an empty field gives an empty value (not the default).
 - A `number` is an integer or a decimal written with `.` (`3`, `-2`, `2.5`, `1e3`); infinite values are rejected, also as a `default`. In the form a number is at most 64 characters.
 - A `select` value, and its `default`, must be one of its `options`; options must be unique and the list must not be empty.
-- Text must not contain NUL characters (also in a `default` or an option) and is at most 32 KiB in UTF-8; all values of one run are at most 64 KiB together.
+- Text must not contain NUL characters or lone surrogates (U+D800 to U+DFFF, e.g. from the YAML escape `"\ud800"`; also in a `default` or an option) and is at most 32 KiB in UTF-8; all values of one run are at most 64 KiB together.
 - Every problem is reported at once, next to its field. A request with invalid values starts nothing.
 
 Scheduled runs (cron and one-time) use the defaults, so a script with `schedule.cron` may have a required checkbox only with `default: true`. A required text parameter without a default makes every cron run fail its check; such refusals are written to the app log.
@@ -318,5 +318,5 @@ Local scripts run as the app's user, so treat them as trusted code: they can rea
 ## Output and exit code
 
 - stdout and stderr are captured line by line, masked, written to the run's log and shown live in the panel. Lines from Marten itself (for example why a run could not start) appear on stderr starting with `marten:`.
-- Exit code 0 means the run finished; any other code means it failed. A run that cannot start records 127; a host run whose SSH connection is lost records 255; a process killed by signal n records -n.
+- Exit code 0 means the run finished; any other code means it failed. A run that cannot start records 127, and so does a run that ends on an unexpected error in Marten itself (its log then has the line `marten: internal error`); a host run whose SSH connection is lost records 255; a process killed by signal n records -n.
 - Processes a script leaves running in its process group are killed when it exits.

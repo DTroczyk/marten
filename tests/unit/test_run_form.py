@@ -2,10 +2,13 @@
 
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from starlette.datastructures import FormData, UploadFile
+from starlette.requests import Request
 
 from marten.runner.errors import (
     ReservedSecretNamesError,
@@ -16,6 +19,8 @@ from marten.runner.errors import (
 )
 from marten.runner.params import InvalidParamsError, ParamError, ParamErrorCode
 from marten.runner.secrets import MissingSecretsError
+from marten.web.i18n import LOCALES_DIR, I18n, load_catalogs
+from marten.web.rendering import create_templates
 from marten.web.run_form import FormField, FormProblem, form_fields, form_problems, submitted_params
 from tests.unit.test_runner_params import make_manifest
 
@@ -94,3 +99,21 @@ def test_param_errors_without_a_field_become_problems(tmp_path: Path) -> None:
         FormProblem("params_too_long", number=64),
     ]
     assert form_problems(InvalidParamsError([error.errors[0]]), fields) == []
+
+
+@pytest.mark.parametrize(
+    ("language", "expected"),
+    [
+        ("en", "Remove the characters that are not valid text."),
+        ("pl", "Usuń znaki, które nie są poprawnym tekstem."),
+    ],
+)
+def test_invalid_text_error_is_translated(language: str, expected: str) -> None:
+    i18n = I18n(load_catalogs(LOCALES_DIR), "en", ZoneInfo("UTC"))
+    app = SimpleNamespace(state=SimpleNamespace(i18n=i18n))
+    cookie = (b"cookie", f"marten_lang={language}".encode())
+    request = Request({"type": "http", "method": "GET", "headers": [cookie], "app": app})
+    template = create_templates().env.from_string(
+        '{% from "_labels.html" import param_error with context %}{{ param_error(code, 32) }}'
+    )
+    assert template.render(request=request, code=ParamErrorCode.INVALID_TEXT) == expected

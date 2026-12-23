@@ -113,6 +113,10 @@ def test_required_checkbox_must_be_checked(tmp_path: Path) -> None:
         ("count", -math.inf, ParamErrorCode.NOT_FINITE, "finite"),
         ("title", 5, ParamErrorCode.NOT_TEXT, "text"),
         ("title", "a\0b", ParamErrorCode.NUL_CHARACTER, "NUL"),
+        ("title", "a\ud800b", ParamErrorCode.INVALID_TEXT, "lone surrogates"),
+        ("title", "\udfff" * MAX_VALUE_BYTES, ParamErrorCode.INVALID_TEXT, "lone surrogates"),
+        ("links", "\ud83d", ParamErrorCode.INVALID_TEXT, "lone surrogates"),
+        ("mode", "fast\udc00", ParamErrorCode.INVALID_TEXT, "lone surrogates"),
         ("mode", "medium", ParamErrorCode.NOT_AN_OPTION, "one of the options"),
     ],
 )
@@ -203,6 +207,7 @@ def test_form_numbers(manifest: ScriptManifest, text: str, number: float) -> Non
         ("dry_run", "on", ParamErrorCode.NOT_BOOLEAN),
         ("mode", "medium", ParamErrorCode.NOT_AN_OPTION),
         ("title", "a\0b", ParamErrorCode.NUL_CHARACTER),
+        ("title", "a\ud800b", ParamErrorCode.INVALID_TEXT),
         ("links", "  ", ParamErrorCode.REQUIRED),
     ],
 )
