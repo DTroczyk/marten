@@ -7,13 +7,14 @@ public only when its endpoint is marked with :func:`public`.
 import hmac
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import SplitResult, urlencode, urlsplit
 
 from fastapi import HTTPException, Request
 from starlette.responses import RedirectResponse, Response
 
 from marten.auth.authenticator import Authenticator
 from marten.auth.sessions import SessionManager
+from marten.proxies import request_scheme
 from marten.web.urls import safe_redirect_path, url_path
 
 CSRF_FORM_FIELD = "csrf_token"
@@ -23,6 +24,7 @@ _FORM_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 _PUBLIC_ATTRIBUTE = "__marten_public__"
 _SESSION_CSRF_ATTRIBUTE = "__marten_session_csrf__"
 CSRF_ERROR_DETAIL = "CSRF token missing or invalid"
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
 # Public forms (login, language) are posted by anonymous clients, and FastAPI parses form
 # fields before any dependency runs: neither authentication nor the login rate limit can stop
@@ -73,21 +75,72 @@ async def require_authentication(request: Request) -> None:
     request.state.identity = identity
 
 
+def _origin(scheme: str, url: SplitResult) -> tuple[str, str, int | None] | None:
+    """The origin of ``url`` as (scheme, host, port) with the port made explicit, or ``None``."""
+    try:
+        port = url.port
+    except ValueError:
+        return None
+    if not url.hostname or url.username is not None or url.password is not None:
+        return None
+    return scheme, url.hostname.lower(), port if port is not None else _DEFAULT_PORTS.get(scheme)
+
+
+def _same_origin_referer(request: Request) -> str | None:
+    """The path and query of the ``Referer`` header if it has the request's own origin.
+
+    The request's origin is its scheme (``X-Forwarded-Proto`` only from a trusted proxy), host
+    and port as the app sees them; a Referer from any other origin is ignored. The result
+    still has to pass :func:`safe_redirect_path`.
+    """
+    referer = request.headers.get("referer")
+    if not referer:
+        return None
+    try:
+        parts = urlsplit(referer)
+        own = urlsplit(str(request.url))
+    except ValueError:
+        return None
+    scheme = request_scheme(request, request.app.state.settings.trusted_proxies)
+    origin = _origin(parts.scheme.lower(), parts)
+    if origin is None or origin != _origin(scheme, own):
+        return None
+    query = f"?{parts.query}" if parts.query else ""
+    return f"{parts.path}{query}"
+
+
+def _is_form_post(request: Request) -> bool:
+    """Whether the request looks like an HTML form submission (forms only POST)."""
+    content_type = request.headers.get("content-type", "")
+    return request.method == "POST" and content_type.startswith(_FORM_TYPES)
+
+
+def _login_redirect(request: Request, target: str | None) -> Response:
+    """A 303 to the login page, with ``target`` as ``next`` when it is a safe redirect path."""
+    login = url_path(request, "login")
+    safe_target = safe_redirect_path(target, request.app.state.settings.base_path)
+    location = f"{login}?{urlencode({'next': safe_target})}" if safe_target else login
+    return RedirectResponse(location, status_code=303)
+
+
 def handle_authentication_required(request: Request, exc: Exception) -> Response:
     """Answer an unauthenticated request.
 
-    Page loads are redirected to the login page with the page as ``next``; htmx requests get
-    401 with ``HX-Redirect`` so the browser leaves the page; anything else gets 401.
+    htmx requests get 401 with ``HX-Redirect`` so the browser leaves the page. Page loads are
+    redirected to the login page with the page as ``next``. Form posts (e.g. after the session
+    expired) are redirected to the login page with the form's page as ``next``, taken from a
+    same-origin ``Referer``; signing out needs no ``next``. Anything else gets 401.
     """
-    login = url_path(request, "login")
     if request.headers.get("hx-request") == "true":
-        return Response(status_code=401, headers={"HX-Redirect": login})
-    if request.method not in ("GET", "HEAD"):
-        return Response(status_code=401)
-    query = f"?{request.url.query}" if request.url.query else ""
-    target = safe_redirect_path(f"{request.url.path}{query}", request.app.state.settings.base_path)
-    location = f"{login}?{urlencode({'next': target})}" if target else login
-    return RedirectResponse(location, status_code=303)
+        return Response(status_code=401, headers={"HX-Redirect": url_path(request, "login")})
+    if request.method in ("GET", "HEAD"):
+        query = f"?{request.url.query}" if request.url.query else ""
+        return _login_redirect(request, f"{request.url.path}{query}")
+    if _is_form_post(request):
+        route_name = getattr(request.scope.get("route"), "name", None)
+        target = None if route_name == "logout" else _same_origin_referer(request)
+        return _login_redirect(request, target)
+    return Response(status_code=401)
 
 
 async def _submitted_csrf_token(request: Request) -> str | None:

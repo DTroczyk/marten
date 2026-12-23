@@ -814,6 +814,119 @@ async def test_unauthenticated_htmx_request_gets_hx_redirect(
     assert response.headers["hx-redirect"] == "/login"
 
 
+async def test_form_post_after_the_session_expired_redirects_to_login(
+    auth_env: pytest.MonkeyPatch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth_env.setenv("SESSION_MAX_AGE", "1h")
+    manager = SessionManager(load_settings())
+    session = new_session(subject="owner")
+    with monkeypatch.context() as patch:
+        two_hours_ago = time.time() - 7200
+        patch.setattr(time, "time", lambda: two_hours_ago)
+        expired = manager.encode(session)
+    async with running(new_app()) as client:
+        # The token of the expired session no longer matches, but authentication answers first.
+        response = await client.post(
+            "/scripts/demo/run",
+            data={"csrf_token": session.csrf_token},
+            headers={
+                "Cookie": f"{SESSION_COOKIE}={expired}",
+                "Referer": "http://test/scripts/demo?tab=runs",
+            },
+        )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login?next=%2Fscripts%2Fdemo%3Ftab%3Druns"
+
+
+@pytest.mark.parametrize(
+    ("referer", "location"),
+    [
+        ("http://test/runs/7", "/login?next=%2Fruns%2F7"),
+        ("http://TEST:80/runs/7", "/login?next=%2Fruns%2F7"),
+        ("https://test/runs/7", "/login"),
+        ("http://test:8080/runs/7", "/login"),
+        ("http://test:99999/runs/7", "/login"),
+        ("http://evil.example/runs/7", "/login"),
+        ("http://user@test/runs/7", "/login"),
+        ("http://test/runs/../login", "/login"),
+        ("http://[::1/runs/7", "/login"),
+        ("/runs/7", "/login"),
+        ("", "/login"),
+        (None, "/login"),
+    ],
+)
+async def test_form_post_without_session_takes_next_only_from_a_same_origin_referer(
+    auth_env: pytest.MonkeyPatch, referer: str | None, location: str
+) -> None:
+    headers = {"Referer": referer} if referer is not None else {}
+    async with running(new_app()) as client:
+        response = await client.post("/runs/1/rerun", data={"csrf_token": "x"}, headers=headers)
+    assert response.status_code == 303
+    assert response.headers["location"] == location
+
+
+@pytest.mark.parametrize(
+    ("trusted", "next_kept"), [(PEER, True), ("10.0.0.0/8", False)], ids=["trusted", "untrusted"]
+)
+async def test_form_post_referer_scheme_follows_trusted_forwarded_proto(
+    auth_env: pytest.MonkeyPatch, trusted: str, next_kept: bool
+) -> None:
+    auth_env.setenv("TRUSTED_PROXIES", trusted)
+    headers = {"Referer": "https://test/runs/7", "X-Forwarded-Proto": "https"}
+    async with running(new_app()) as client:
+        response = await client.post("/runs/1/rerun", data={"csrf_token": "x"}, headers=headers)
+    assert response.status_code == 303
+    assert response.headers["location"] == ("/login?next=%2Fruns%2F7" if next_kept else "/login")
+
+
+@pytest.mark.parametrize(
+    ("referer", "location"),
+    [
+        ("http://test/marten/runs/7", "/marten/login?next=%2Fmarten%2Fruns%2F7"),
+        ("http://test/runs/7", "/marten/login"),
+    ],
+)
+async def test_form_post_without_session_under_base_path(
+    auth_env: pytest.MonkeyPatch, referer: str, location: str
+) -> None:
+    auth_env.setenv("BASE_PATH", "/marten")
+    async with running(new_app()) as client:
+        response = await client.post(
+            "/marten/runs/1/rerun", data={"csrf_token": "x"}, headers={"Referer": referer}
+        )
+    assert response.status_code == 303
+    assert response.headers["location"] == location
+
+
+async def test_sign_out_without_session_lands_on_login_without_next(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    async with running(new_app()) as client:
+        response = await client.post(
+            "/logout", data={"csrf_token": "x"}, headers={"Referer": "http://test/runs/7"}
+        )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+
+
+async def test_htmx_form_post_without_session_keeps_hx_redirect(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    headers = {"HX-Request": "true", "Referer": "http://test/runs/7"}
+    async with running(new_app()) as client:
+        response = await client.post("/runs/1/rerun", data={"csrf_token": "x"}, headers=headers)
+    assert response.status_code == 401
+    assert response.headers["hx-redirect"] == "/login"
+
+
+async def test_non_form_post_without_session_gets_401(auth_env: pytest.MonkeyPatch) -> None:
+    headers = {"Referer": "http://test/runs/7"}
+    async with running(new_app()) as client:
+        response = await client.post("/runs/1/rerun", json={"csrf_token": "x"}, headers=headers)
+    assert response.status_code == 401
+    assert "location" not in response.headers
+
+
 async def test_every_route_except_public_ones_requires_authentication(
     auth_env: pytest.MonkeyPatch,
 ) -> None:

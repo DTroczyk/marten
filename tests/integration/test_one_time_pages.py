@@ -291,7 +291,8 @@ async def test_forms_require_authentication(pages_env: pytest.MonkeyPatch) -> No
     async with running(create_app()) as client:
         create = await client.post(f"{PREFIX}/scripts/plain/one-time-runs", data={"x": "1"})
         cancelled = await client.post(f"{PREFIX}/scripts/plain/one-time-runs/1/cancel")
-    assert create.status_code == 401
+    assert create.status_code == 303
+    assert create.headers["location"] == f"{PREFIX}/login"
     assert cancelled.status_code == 401
 
 
