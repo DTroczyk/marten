@@ -11,6 +11,11 @@
 }[status.value] }}
 {%- endmacro %}
 
+{#- The status of a run as a badge: an icon and a colour per status, and always its name. -#}
+{% macro status_badge(status) -%}
+<span class="status-badge status-{{ status.value }}"><span class="status-icon" aria-hidden="true"></span>{{ run_status(status) }}</span>
+{%- endmacro %}
+
 {% macro run_trigger(trigger) -%}
 {{ {
   "manual": _("Manual"),

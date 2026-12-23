@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ _("Run #%(id)s", id=run.id) }} · Marten{% endblock %}
 {% block content %}
-{% from "_labels.html" import run_status, run_trigger, run_target, timestamp, param_error with context %}
+{% from "_labels.html" import status_badge, run_trigger, run_target, timestamp, param_error with context %}
 {% from "_param_fields.html" import form_problems with context %}
 <article>
   <hgroup>
@@ -13,7 +13,7 @@
   </hgroup>
   <dl class="facts">
     <dt>{{ _("Status") }}</dt>
-    <dd class="status-{{ run.status.value }}">{{ run_status(run.status) }}</dd>
+    <dd>{{ status_badge(run.status) }}</dd>
     <dt>{{ _("Trigger") }}</dt>
     <dd>{{ run_trigger(run.trigger) }}</dd>
     <dt>{{ _("Target") }}</dt>
@@ -61,7 +61,8 @@
   {% if can_rerun %}
   <form method="post" action="{{ url_path('run_rerun', run_id=run.id) }}" class="rerun-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit" class="secondary">{{ _("Run again with the same parameters") }}</button>
+    {#- The only action on the page, so a primary button; it names the parameters only when there are some. #}
+    <button type="submit">{% if run.params %}{{ _("Run again with the same parameters") }}{% else %}{{ _("Run again") }}{% endif %}</button>
   </form>
   {% elif script_known %}
   <p>{{ _("This run cannot be repeated until the script's script.yaml is fixed.") }}

@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-23 16:48+0000\n"
+"POT-Creation-Date: 2026-12-23 16:53+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -143,24 +143,24 @@ msgstr ""
 msgid "The run could not be started: %(reason)s"
 msgstr ""
 
-#: src/marten/web/templates/_one_time_runs.html
+#: src/marten/web/templates/_one_time_form.html
 msgid "The run was not scheduled. Check the fields below."
 msgstr ""
 
-#: src/marten/web/templates/_one_time_runs.html
+#: src/marten/web/templates/_one_time_form.html
 msgid "Date"
 msgstr ""
 
-#: src/marten/web/templates/_one_time_runs.html
+#: src/marten/web/templates/_one_time_form.html
 msgid "Time"
 msgstr ""
 
-#: src/marten/web/templates/_one_time_runs.html
+#: src/marten/web/templates/_one_time_form.html
 #, python-format
 msgid "Time zone %(name)s."
 msgstr ""
 
-#: src/marten/web/templates/_one_time_runs.html
+#: src/marten/web/templates/_one_time_form.html
 msgid "Schedule the run"
 msgstr ""
 
@@ -429,6 +429,10 @@ msgid "Run again with the same parameters"
 msgstr ""
 
 #: src/marten/web/templates/run.html
+msgid "Run again"
+msgstr ""
+
+#: src/marten/web/templates/run.html
 msgid "This run cannot be repeated until the script's script.yaml is fixed."
 msgstr ""
 
@@ -506,7 +510,7 @@ msgid "Start a run"
 msgstr ""
 
 #: src/marten/web/templates/script.html
-msgid "One-time runs"
+msgid "Schedule a one-time run"
 msgstr ""
 
 #: src/marten/web/templates/script.html

@@ -1,0 +1,30 @@
+{#- The one-time run form of a script with a valid manifest; context: entry, schedule,
+    timezone, max_value_kib, max_years_ahead. Date and time share a row on wide screens. -#}
+{% from "_param_fields.html" import param_fields, form_problems with context %}
+{% from "_labels.html" import when_error with context %}
+<form method="post" action="{{ url_path('one_time_run_create', script_id=entry.id) }}" class="run-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if schedule.has_field_errors %}
+  <p class="error" role="alert">{{ _("The run was not scheduled. Check the fields below.") }}</p>
+  {% endif %}
+  {{ form_problems(schedule.problems) }}
+  <div class="grid">
+    <div>
+      <label for="once-date">{{ _("Date") }}</label>
+      <input type="date" id="once-date" name="run_date" required value="{{ schedule.date }}"{% if schedule.date_error %} aria-invalid="true" aria-describedby="once-date-error"{% endif %}>
+      {% if schedule.date_error %}
+      <small id="once-date-error" class="error">{{ when_error(schedule.date_error, max_years_ahead) }}</small>
+      {% endif %}
+    </div>
+    <div>
+      <label for="once-time">{{ _("Time") }}</label>
+      <input type="time" id="once-time" name="run_time" required value="{{ schedule.time }}" aria-describedby="{% if schedule.time_error %}once-time-error {% endif %}once-time-help"{% if schedule.time_error %} aria-invalid="true"{% endif %}>
+      {% if schedule.time_error %}
+      <small id="once-time-error" class="error">{{ when_error(schedule.time_error, max_years_ahead) }}</small>
+      {% endif %}
+      <small id="once-time-help" class="help">{{ _("Time zone %(name)s.", name=timezone) }}</small>
+    </div>
+  </div>
+  {{ param_fields(schedule.fields, "once-param-", max_value_kib) }}
+  <button type="submit">{{ _("Schedule the run") }}</button>
+</form>

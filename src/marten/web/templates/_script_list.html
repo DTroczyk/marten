@@ -1,5 +1,5 @@
 {#- The script cards, polled for changes; context: scripts -#}
-{% from "_labels.html" import run_status, run_target, timestamp with context %}
+{% from "_labels.html" import status_badge, run_target, timestamp with context %}
 <div id="script-list" hx-get="{{ url_path('script_list_fragment') }}" hx-trigger="every 15s"
      hx-swap="outerHTML">
   {% if scripts %}
@@ -23,8 +23,7 @@
           <dd>
             {% if script.last_run %}
             {% set run = script.last_run %}
-            <a href="{{ url_path('run_detail', run_id=run.id) }}"
-               class="status-{{ run.status.value }}">{{ run_status(run.status) }}</a>,
+            <a href="{{ url_path('run_detail', run_id=run.id) }}" class="badge-link">{{ status_badge(run.status) }}</a>
             {{ timestamp(run.started_at or run.created_at) }}
             {% else %}
             {{ _("Never") }}

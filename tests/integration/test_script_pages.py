@@ -136,8 +136,8 @@ async def test_script_list_shows_every_script(panel: Panel) -> None:
     assert "Invalid manifest" not in backup
 
     hello = card(html, "hello")
-    assert f'<a href="{PREFIX}/runs/{run_id}"\n' in hello
-    assert "Succeeded</a>" in hello
+    assert f'<a href="{PREFIX}/runs/{run_id}" class="badge-link"><span class="status-badge' in hello
+    assert "Succeeded</span></a>" in hello
     assert "Not scheduled" in hello
 
     broken = card(html, "broken")
@@ -202,6 +202,16 @@ async def test_script_detail_shows_schedule_and_recent_runs(panel: Panel) -> Non
     assert "Manual" in html
     assert "Succeeded" in html
     assert f">#{other}</a>" not in html
+    # Every section is a card with one heading level; statuses are badges.
+    assert re.findall(r'<section class="card" aria-labelledby="[^"]+">\s*<h2', html) == [
+        '<section class="card" aria-labelledby="run-now-title">\n  <h2',
+        '<section class="card" aria-labelledby="schedule-title">\n  <h2',
+        '<section class="card" aria-labelledby="pending-runs-title">\n  <h2',
+        '<section class="card" aria-labelledby="recent-runs-title">\n  <h2',
+    ]
+    assert "<h3" not in html
+    icon = '<span class="status-icon" aria-hidden="true"></span>'
+    assert f'<span class="status-badge status-succeeded">{icon}Succeeded</span>' in html
 
 
 async def test_script_detail_without_schedule_or_runs(panel: Panel) -> None:
