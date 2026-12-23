@@ -77,7 +77,7 @@ openssl rand -hex 32 > secrets/secret_key
 chmod 600 secrets/password_hash secrets/secret_key
 ```
 
-Changing the session key logs every session out.
+Changing the password (`APP_PASSWORD_HASH`) signs out every session, so a stolen session cookie stops working. Rotating the session key (`APP_SECRET_KEY`) also signs out every session, without changing the password. Both take effect when the container restarts.
 
 ### 4. Adjust `compose.yaml`
 
