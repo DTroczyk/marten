@@ -35,22 +35,103 @@
 
 .facts {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: 0.25rem 1rem;
+}
+
+/* In the narrow script cards every fact is a label above its value. */
+.cards .facts {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+
+.cards .facts dd {
+  margin-bottom: 0.5rem;
 }
 
 .facts dd {
   margin: 0;
 }
 
-.status-failed,
-.status-timed_out,
-.status-interrupted {
-  color: var(--pico-del-color);
+/* Status badges: an icon and a colour per status; the status name is always written out, so
+   the badge reads the same without colour. */
+:root {
+  --marten-warning-color: #8a5a00;
+}
+
+@media only screen and (prefers-color-scheme: dark) {
+  :root {
+    --marten-warning-color: #e3b341;
+  }
+}
+
+.status-badge {
+  --status-color: var(--pico-muted-color);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375em;
+  padding: 0.0625rem 0.625rem;
+  border: var(--pico-border-width) solid var(--status-color);
+  border-radius: 1rem;
+  background: color-mix(in srgb, var(--status-color) 12%, transparent);
+  color: var(--status-color);
+  font-size: 0.875em;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.status-icon::before {
+  content: "\2022";
 }
 
 .status-succeeded {
-  color: var(--pico-ins-color);
+  --status-color: var(--pico-ins-color);
+}
+
+.status-succeeded .status-icon::before {
+  content: "\2713";
+}
+
+.status-failed,
+.status-timed_out {
+  --status-color: var(--pico-del-color);
+}
+
+.status-failed .status-icon::before {
+  content: "\2715";
+}
+
+.status-timed_out .status-icon::before {
+  content: "\25F7";
+}
+
+.status-interrupted {
+  --status-color: var(--marten-warning-color);
+}
+
+.status-interrupted .status-icon::before {
+  content: "!";
+  font-weight: bold;
+}
+
+.status-running {
+  --status-color: var(--pico-primary);
+}
+
+.status-running .status-icon::before {
+  content: "\25B6";
+}
+
+.status-queued .status-icon::before {
+  content: "\25CB";
+}
+
+.status-skipped .status-icon::before {
+  content: "\2013";
+}
+
+.badge-link {
+  text-decoration: none;
 }
 
 /* Run log: the local time and the text in columns; standard error is highlighted with a
@@ -122,11 +203,23 @@
   margin: 0;
 }
 
-.site-nav button {
+/* Sign out looks like the links next to it, so the header fits one row on phones. */
+.site-nav .nav-button {
   width: auto;
   margin: 0;
-  padding: 0.25rem 0.75rem;
-  font-size: 0.875rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--pico-muted-color);
+  font-size: inherit;
+  line-height: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.site-nav .nav-button:hover,
+.site-nav .nav-button:focus-visible {
+  color: var(--pico-primary-hover);
 }
 
 /* Script list: one card per row on phones, a grid on wider screens. */
@@ -200,8 +293,32 @@
   overflow-wrap: anywhere;
 }
 
-.rerun-form button {
-  width: auto;
+/* Sections of a page: cards like Pico's article, with one heading size. */
+.card {
+  margin-bottom: var(--pico-block-spacing-vertical);
+  padding: var(--pico-block-spacing-vertical) var(--pico-block-spacing-horizontal);
+  border-radius: var(--pico-border-radius);
+  background: var(--pico-card-background-color);
+  box-shadow: var(--pico-card-box-shadow);
+}
+
+.card > h2 {
+  margin-bottom: var(--pico-spacing);
+  font-size: 1.25rem;
+}
+
+.card > :last-child,
+.card form > :last-child {
+  margin-bottom: 0;
+}
+
+/* Main buttons of forms span the width on phones and are normal buttons from 768 px. */
+@media (min-width: 768px) {
+  .run-form [type="submit"],
+  .rerun-form [type="submit"] {
+    width: auto;
+    min-width: 12rem;
+  }
 }
 
 /* Buttons next to each other below a form, at their natural width. */
@@ -261,11 +378,14 @@
   overflow-wrap: anywhere;
 }
 
-/* Stripes on the rows, not the cells, so the gaps between the cells of a card match. */
+/* Stripes on the rows, not the cells, so the gaps between the cells of a card match; cells
+   are transparent so the table also sits on a card without a page-coloured band. */
 .run-table.striped tbody tr:nth-child(odd) {
   background-color: var(--pico-table-row-stripped-background-color);
 }
 
+.run-table th,
+.run-table td,
 .run-table.striped tbody tr:nth-child(odd) td {
   background-color: transparent;
 }

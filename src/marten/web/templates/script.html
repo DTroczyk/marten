@@ -37,18 +37,20 @@
   </ul>
   {% endif %}
 </article>
+{#- Every section is a card with one h2, in the order a visitor uses them. -#}
 {% if manifest %}
-<section>
-  <h2>{{ _("Start a run") }}</h2>
+<section class="card" aria-labelledby="run-now-title">
+  <h2 id="run-now-title">{{ _("Start a run") }}</h2>
   {% include "_run_form.html" %}
 </section>
-{% endif %}
-<section>
-  <h2>{{ _("One-time runs") }}</h2>
-  {% include "_one_time_runs.html" %}
+<section class="card" aria-labelledby="schedule-title">
+  <h2 id="schedule-title">{{ _("Schedule a one-time run") }}</h2>
+  {% include "_one_time_form.html" %}
 </section>
-<section>
-  <h2>{{ _("Recent runs") }}</h2>
+{% endif %}
+{% include "_one_time_runs.html" %}
+<section class="card" aria-labelledby="recent-runs-title">
+  <h2 id="recent-runs-title">{{ _("Recent runs") }}</h2>
   {% include "_runs.html" %}
 </section>
 {% endblock %}

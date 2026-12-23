@@ -15,6 +15,9 @@ All notable changes to Marten are documented in this file. The format is based o
 - Every page shows dates in one form: a medium date and the time without seconds (`24 gru 2026, 01:00`) ([#129](https://github.com/DTroczyk/marten/issues/129)).
 - Run logs show each line's local time (`HH:MM:SS`) and text in columns, without the `out |` marker; standard error lines are highlighted, also in the live view. The log file format is unchanged; the live log stream now sends JSON lines ([#129](https://github.com/DTroczyk/marten/issues/129)).
 - Run lists, the run filter and the run page show the script's name instead of its id (the run page also shows the id); runs are titled "Run #6" everywhere ([#129](https://github.com/DTroczyk/marten/issues/129)).
+- Run statuses are badges with an icon and a colour per status and the status name, the same on every page ([#129](https://github.com/DTroczyk/marten/issues/129)).
+- The script page groups "Start a run", "Schedule a one-time run", pending and skipped one-time runs and "Recent runs" into cards with one heading level; the date and time of a one-time run share a row on wide screens. Form buttons span the width only on phones ([#129](https://github.com/DTroczyk/marten/issues/129)).
+- "Run again" is the run page's primary button and mentions parameters only when the run had some. "Sign out" in the header looks like a link, so the header fits one row on phones ([#129](https://github.com/DTroczyk/marten/issues/129)).
 
 ### Fixed
 

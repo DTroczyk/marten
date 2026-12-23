@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-23 16:48+0000\n"
+"POT-Creation-Date: 2026-12-23 16:53+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -145,24 +145,24 @@ msgstr "Nie zapisano powodu."
 msgid "The run could not be started: %(reason)s"
 msgstr "Nie udało się uruchomić skryptu: %(reason)s"
 
-#: src/marten/web/templates/_one_time_runs.html
+#: src/marten/web/templates/_one_time_form.html
 msgid "The run was not scheduled. Check the fields below."
 msgstr "Uruchomienie nie zostało zaplanowane. Sprawdź pola poniżej."
 
-#: src/marten/web/templates/_one_time_runs.html
+#: src/marten/web/templates/_one_time_form.html
 msgid "Date"
 msgstr "Data"
 
-#: src/marten/web/templates/_one_time_runs.html
+#: src/marten/web/templates/_one_time_form.html
 msgid "Time"
 msgstr "Godzina"
 
-#: src/marten/web/templates/_one_time_runs.html
+#: src/marten/web/templates/_one_time_form.html
 #, python-format
 msgid "Time zone %(name)s."
 msgstr "Strefa czasowa %(name)s."
 
-#: src/marten/web/templates/_one_time_runs.html
+#: src/marten/web/templates/_one_time_form.html
 msgid "Schedule the run"
 msgstr "Zaplanuj uruchomienie"
 
@@ -449,6 +449,10 @@ msgid "Run again with the same parameters"
 msgstr "Uruchom ponownie z tymi samymi parametrami"
 
 #: src/marten/web/templates/run.html
+msgid "Run again"
+msgstr "Uruchom ponownie"
+
+#: src/marten/web/templates/run.html
 msgid "This run cannot be repeated until the script's script.yaml is fixed."
 msgstr ""
 "Nie można powtórzyć tego uruchomienia, dopóki script.yaml skryptu nie "
@@ -532,8 +536,8 @@ msgid "Start a run"
 msgstr "Uruchom skrypt"
 
 #: src/marten/web/templates/script.html
-msgid "One-time runs"
-msgstr "Jednorazowe uruchomienia"
+msgid "Schedule a one-time run"
+msgstr "Zaplanuj jednorazowe uruchomienie"
 
 #: src/marten/web/templates/script.html
 msgid "Recent runs"

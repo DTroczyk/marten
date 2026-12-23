@@ -250,9 +250,11 @@ async def test_run_without_parameters_says_so(history: History) -> None:
     html = (await history.client.get(f"{PREFIX}/runs/{run_id}")).text
     assert "<em>(empty)</em>" in html
     other = await history.add_run("hello", RunStatus.SUCCEEDED)
-    assert (
-        "This run has no parameters." in (await history.client.get(f"{PREFIX}/runs/{other}")).text
-    )
+    other_html = (await history.client.get(f"{PREFIX}/runs/{other}")).text
+    assert "This run has no parameters." in other_html
+    # Without parameters "run again" does not mention them.
+    assert '<button type="submit">Run again</button>' in other_html
+    assert "Run again with the same parameters" not in other_html
 
 
 async def test_secret_values_typed_into_parameters_are_masked(history: History) -> None:

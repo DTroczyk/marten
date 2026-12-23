@@ -269,7 +269,7 @@ async def test_skipped_runs_are_listed_with_their_reasons(panel: Panel) -> None:
 async def test_form_and_errors_in_polish(panel: Panel) -> None:
     panel.client.cookies.set(LANGUAGE_COOKIE, "pl")
     html = await detail(panel, "plain")
-    for text in ("Jednorazowe uruchomienia", "Data", "Godzina", "Zaplanuj uruchomienie"):
+    for text in ("Zaplanuj jednorazowe uruchomienie", "Data", "Godzina", "Zaplanuj uruchomienie"):
         assert text in html
     yesterday = (utcnow().astimezone(WARSAW) - timedelta(days=1)).date().isoformat()
     response = await schedule(panel, "plain", yesterday, "10:00")
