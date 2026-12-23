@@ -90,16 +90,20 @@ def test_session_salt_hides_the_password_hash() -> None:
     assert salt != session_salt(SecretStr(OTHER_HASH))
 
 
-def test_session_without_password_hash_keeps_the_plain_salt(env: pytest.MonkeyPatch) -> None:
+def test_session_without_password_hash_uses_its_own_salt(env: pytest.MonkeyPatch) -> None:
+    password_cookie = SessionManager(load_settings()).encode(new_session(subject="owner"))
     env.delenv("APP_PASSWORD_HASH")
     env.setenv("AUTH_MODE", "proxy")
     env.setenv("TRUSTED_PROXIES", "10.0.0.1")
     settings = load_settings()
     assert settings.app_password_hash is None
-    cookie = URLSafeTimedSerializer(VALID_KEY, salt=SESSION_SALT).dumps(
-        new_session(subject="owner").model_dump()
-    )
-    assert SessionManager(settings).decode(cookie) is not None
+    manager = SessionManager(settings)
+    session = new_session(subject="owner")
+    assert manager.decode(manager.encode(session)) == session
+    plain_cookie = URLSafeTimedSerializer(VALID_KEY, salt=SESSION_SALT).dumps(session.model_dump())
+    assert manager.decode(plain_cookie) is None
+    assert manager.decode(password_cookie) is None
+    assert session_salt(None) not in {SESSION_SALT, session_salt(SecretStr(VALID_HASH))}
 
 
 def test_login_form_cookie_is_not_bound_to_the_password(env: pytest.MonkeyPatch) -> None:

@@ -54,6 +54,7 @@ PASSWORD = "correct horse battery staple"  # noqa: S105  # test-only password
 WRONG_PASSWORD = "wrong"  # noqa: S105  # test-only password
 # Cheap parameters keep the tests fast; verification reads them from the hash.
 PASSWORD_HASH = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1).hash(PASSWORD)
+OTHER_PASSWORD_HASH = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1).hash("other")
 PEER = "203.0.113.5"
 PUBLIC_PATHS = {"/login", "/language", "/health"}
 
@@ -336,6 +337,31 @@ async def test_expired_session_is_rejected(
         ).status_code == 200
         response = await client.get("/", headers={"Cookie": f"{SESSION_COOKIE}={expired}"})
     assert response.status_code == 303
+
+
+async def test_password_change_revokes_sessions(auth_env: pytest.MonkeyPatch) -> None:
+    async with running(new_app()) as client:
+        await sign_in(client)
+        cookie = {"Cookie": f"{SESSION_COOKIE}={client.cookies[SESSION_COOKIE]}"}
+    htmx = {**cookie, "HX-Request": "true"}
+
+    auth_env.setenv("APP_PASSWORD_HASH", OTHER_PASSWORD_HASH)
+    async with running(new_app()) as client:
+        page = await client.get("/runs", headers=cookie)
+        fragment = await client.get("/partials/runs", headers=htmx)
+        stream = await client.get("/runs/999/log/stream", headers=cookie)
+    assert page.status_code == 303
+    assert page.headers["location"] == "/login?next=%2Fruns"
+    assert fragment.status_code == 401
+    assert fragment.headers["hx-redirect"] == "/login"
+    assert stream.status_code == 303
+
+    auth_env.setenv("APP_PASSWORD_HASH", PASSWORD_HASH)
+    async with running(new_app()) as client:
+        assert (await client.get("/runs", headers=cookie)).status_code == 200
+        assert (await client.get("/partials/runs", headers=htmx)).status_code == 200
+        # The session is accepted: the stream answers for the unknown run.
+        assert (await client.get("/runs/999/log/stream", headers=cookie)).status_code == 404
 
 
 async def test_tampered_session_is_rejected(auth_env: pytest.MonkeyPatch) -> None:

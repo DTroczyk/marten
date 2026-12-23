@@ -55,10 +55,12 @@ def session_salt(password_hash: SecretStr | None) -> str:
 
     A new ``APP_PASSWORD_HASH`` changes the salt, so every session signed before is rejected.
     The salt holds a SHA-256 digest of the hash, never the hash itself, and stays on the
-    server. Without a password hash (``AUTH_MODE=proxy``) it is the plain :data:`SESSION_SALT`.
+    server. Without a password hash (``AUTH_MODE=proxy``) it is :data:`SESSION_SALT` with a
+    ``.proxy`` suffix, so no session cookie carries over between the two modes or from releases
+    that signed with the plain :data:`SESSION_SALT`.
     """
     if password_hash is None:
-        return SESSION_SALT
+        return f"{SESSION_SALT}.proxy"
     digest = hashlib.sha256(password_hash.get_secret_value().encode()).hexdigest()
     return f"{SESSION_SALT}.{digest}"
 
