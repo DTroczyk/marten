@@ -27,7 +27,7 @@ Images are published to the GitHub Container Registry as `ghcr.io/dtroczyk/marte
 
 ```sh
 docker login ghcr.io -u <github-user>   # when asked for the password, paste the token
-docker pull ghcr.io/dtroczyk/marten:0.1.0
+docker pull ghcr.io/dtroczyk/marten:0.1.1
 ```
 
 Docker stores the login in `~/.docker/config.json` (or in a credential helper if one is configured), so `docker compose pull` works afterwards too. Use a token that can only read packages, and revoke it on GitHub when the server no longer needs it.
@@ -63,12 +63,12 @@ Marten has one account. Its password is stored only as an argon2 hash, generated
 ```sh
 read -rs -p "Password: " MARTEN_PASSWORD; echo
 printf '%s\n' "$MARTEN_PASSWORD" \
-  | docker run --rm -i ghcr.io/dtroczyk/marten:0.1.0 python -m marten hash-password --stdin \
+  | docker run --rm -i ghcr.io/dtroczyk/marten:0.1.1 python -m marten hash-password --stdin \
   > secrets/password_hash
 unset MARTEN_PASSWORD
 ```
 
-In bash, this reads the password without echoing it and without leaving it in the shell history or the process list. To be prompted twice by Marten instead, run `docker run --rm -it ghcr.io/dtroczyk/marten:0.1.0 python -m marten hash-password` and paste the printed hash (one line starting with `$argon2id$`) into `secrets/password_hash`.
+In bash, this reads the password without echoing it and without leaving it in the shell history or the process list. To be prompted twice by Marten instead, run `docker run --rm -it ghcr.io/dtroczyk/marten:0.1.1 python -m marten hash-password` and paste the printed hash (one line starting with `$argon2id$`) into `secrets/password_hash`.
 
 The session key signs session cookies and CSRF tokens and must be at least 32 characters:
 
@@ -83,7 +83,7 @@ Changing the session key logs every session out.
 
 The example sets the essentials: `TZ` (used for cron schedules and display), `PUID`/`PGID`, and the secrets as `APP_PASSWORD_HASH_FILE` and `APP_SECRET_KEY_FILE`. Every secret setting (`APP_PASSWORD_HASH`, `APP_SECRET_KEY`, `SEQ_API_KEY`) can be given either directly or as `<NAME>_FILE` with the path of a file holding it; setting both is an error.
 
-- **Image tag**: the example pins a version such as `0.1.0`, so you upgrade only when you decide to; `latest` follows the newest stable release.
+- **Image tag**: the example pins a version such as `0.1.1`, so you upgrade only when you decide to; `latest` follows the newest stable release.
 - **Port**: the panel listens on port 8000. Publish it only on a trusted network, e.g. `"192.168.1.10:8000:8000"` to bind one LAN address.
 - **Reverse proxy** (optional): to serve the panel under a subpath, set `BASE_PATH`, e.g. `/marten`; every route including `/health` lives under it, and the proxy forwards the path unchanged (no prefix stripping). Set `TRUSTED_PROXIES` to the proxy's address or range (comma-separated IPs or CIDRs): `X-Forwarded-For` and `X-Forwarded-Proto` are honoured only from those peers, which gives the real client address for the login rate limit and lets Marten detect HTTPS for the `Secure` cookie flag.
 - **Central logging** (optional): `EVENT_SINKS: seq` with `SEQ_URL` (and optionally `SEQ_API_KEY_FILE`); see [docs/event-sinks.md](docs/event-sinks.md).
