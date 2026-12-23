@@ -290,9 +290,13 @@ async def test_forms_require_the_csrf_token(panel: Panel) -> None:
 async def test_forms_require_authentication(pages_env: pytest.MonkeyPatch) -> None:
     async with running(create_app()) as client:
         create = await client.post(f"{PREFIX}/scripts/plain/one-time-runs", data={"x": "1"})
-        cancelled = await client.post(f"{PREFIX}/scripts/plain/one-time-runs/1/cancel")
-    assert create.status_code == 401
-    assert cancelled.status_code == 401
+        cancelled = await client.post(
+            f"{PREFIX}/scripts/plain/one-time-runs/1/cancel", data={"csrf_token": "x"}
+        )
+    assert create.status_code == 303
+    assert create.headers["location"] == f"{PREFIX}/login"
+    assert cancelled.status_code == 303
+    assert cancelled.headers["location"] == f"{PREFIX}/login"
 
 
 @pytest.mark.parametrize(

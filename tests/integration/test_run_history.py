@@ -383,7 +383,8 @@ async def test_run_again_requires_authentication(history_env: pytest.MonkeyPatch
     async with running(create_app()) as client:
         response = await client.post(f"{PREFIX}/runs/1/rerun", data={"csrf_token": "x"})
         page = await client.get(f"{PREFIX}/runs", params={"script": "hello"})
-    assert response.status_code == 401
+    assert response.status_code == 303
+    assert response.headers["location"] == f"{PREFIX}/login"
     assert page.status_code == 303
     assert page.headers["location"].startswith(f"{PREFIX}/login?next=")
 

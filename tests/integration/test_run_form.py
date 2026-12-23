@@ -322,4 +322,5 @@ async def test_form_requires_the_csrf_token(panel: Panel) -> None:
 async def test_form_requires_authentication(form_env: pytest.MonkeyPatch) -> None:
     async with running(create_app()) as client:
         response = await client.post(f"{PREFIX}/scripts/plain/run", data={"csrf_token": "x"})
-    assert response.status_code == 401
+    assert response.status_code == 303
+    assert response.headers["location"] == f"{PREFIX}/login"
