@@ -26,10 +26,21 @@ A host run sends the host only:
 
 Parameter values are part of the remote command line, so other users on the host can see them (`ps`, `/proc`) while the run lasts. Do not put sensitive data in parameters of host scripts.
 
+The command's output comes back over the same SSH session, and Marten stops a run by signalling the command as the SSH user. See [Stopping a host run, and losing the session](#stopping-a-host-run-and-losing-the-session) for what this means for commands run as root.
+
 ## Requirements on the host
 
 - An SSH server (OpenSSH) reachable from the container.
-- For the SSH user: a POSIX-compatible login shell (`sh`, `bash`, `dash`, `zsh`), `setsid` (util-linux, present on common Linux distributions) and `kill`. Each command runs in its own process group, so a timeout or shutdown ends it with everything it started.
+- For the SSH user: a POSIX-compatible login shell (`sh`, `bash`, `dash`, `zsh`), `setsid` (util-linux, present on common Linux distributions) and `kill`. Each command runs in its own process group, so a timeout or shutdown ends it with everything it started, as long as it runs as the SSH user (see below).
+
+## Stopping a host run, and losing the session
+
+On timeout or when the app shuts down, Marten runs `kill` **as the SSH user** on the run's process group: SIGTERM, then SIGKILL. Two consequences matter for commands that run as root through `sudo` (step 4):
+
+- **They may not be stopped.** `sudo` passes SIGTERM on to the command it started, so a command that simply ends on SIGTERM stops as usual. Everything else runs as root, and the kernel refuses the SSH user's signals for it: SIGKILL ends only `sudo` and the user's own shell. A root command that ignores or handles SIGTERM, needs longer than the grace period to clean up (10 seconds on timeout, 3 on shutdown), or leaves other processes behind, keeps running on the host. Marten then checks the group and writes a `marten:` line to the run log (and a warning to the app log): *the command may still be running on host …: could not stop process group … (Operation not permitted)*. The run is recorded as timed out or interrupted, but the command runs on until it finishes. Set the script's `timeout` above its longest expected duration; if it needs a hard limit, enforce it on the host (e.g. with `timeout` from coreutils inside the root-owned wrapper below).
+- **Losing the SSH session can kill them half-way, without their cleanup.** The command's output goes back over the SSH session. When the session is gone (container restart or upgrade, a timeout that could not stop the command, a lost network), its stdout and stderr are a closed pipe, and the next write raises SIGPIPE. Its default action ends a shell script at once; even a `trap cleanup EXIT` that bash still runs dies at its first `echo`. A backup script can leave a disk mounted this way.
+
+Commands that run as the SSH user are stopped normally, so this concerns mainly `sudo`. For those, use the root-owned wrapper from step 4: it keeps reading the command's output after the session is gone, so the command never writes into a closed pipe, runs to its end and cleans up.
 
 ## 1. Create the host user
 
@@ -104,7 +115,25 @@ If the host has a firewall, allow port 22 (or your SSH port) from the container 
 
 ## 4. Allow specific commands as root with `sudoers`
 
-Most host scripts should run as `runner` itself. When a script really needs root (mounting disks, reading all files for a backup), allow exactly that command and nothing else. Edit a drop-in file with `visudo`, which checks the syntax before saving:
+Most host scripts should run as `runner` itself. When a script really needs root (mounting disks, reading all files for a backup), allow exactly that command and nothing else.
+
+A command run through `sudo` may not be stopped by Marten, and losing the SSH session can kill it before its cleanup (see [Stopping a host run, and losing the session](#stopping-a-host-run-and-losing-the-session)). So do not put the script itself in `sudoers`, but a small root-owned wrapper that runs it and keeps reading its output, e.g. `/usr/local/sbin/marten-backup-offsite`:
+
+```bash
+#!/bin/bash
+# Runs the offsite backup as root for Marten. When Marten's SSH session is gone, the first
+# cat fails to write and ends; the second one reads the rest of the output and discards it,
+# so the backup never writes into a closed pipe and always runs its cleanup.
+set -o pipefail
+/opt/scripts/backup.sh --offsite 2>&1 | { cat || cat >/dev/null; }
+```
+
+- `pipefail` makes the wrapper exit with the backup's own exit status.
+- `2>&1` sends the script's stderr through the same pipe, so the run log shows all of its output as stdout.
+- Put the script's arguments in the wrapper, so `sudoers` can allow the wrapper without any. To pass Marten's parameters, use variables (see `env_keep` below) rather than arguments.
+- Marten cannot stop the script behind the wrapper: SIGTERM reaches only the wrapper, which keeps waiting for the script, so the script always runs to its end. Set `timeout` with that in mind, or limit the run time inside the wrapper, e.g. `timeout 5h /opt/scripts/backup.sh --offsite 2>&1 | …` (the script then gets SIGTERM and must clean up on it).
+
+Edit a drop-in file with `visudo`, which checks the syntax before saving:
 
 ```sh
 sudo visudo -f /etc/sudoers.d/marten-runner
@@ -113,27 +142,27 @@ sudo visudo -f /etc/sudoers.d/marten-runner
 ```
 # Marten's host user may run these commands as root, without a password, and nothing else.
 Defaults:runner env_keep += "RUN_ID RUN_TRIGGER PARAM_*"
-runner ALL=(root) NOPASSWD: /opt/scripts/backup.sh --offsite
+runner ALL=(root) NOPASSWD: /usr/local/sbin/marten-backup-offsite ""
 ```
 
-- List the full path and, if the script takes arguments, the exact arguments. A command without arguments in `sudoers` allows it with **any** arguments; `/opt/scripts/backup.sh ""` allows it only without arguments.
-- `sudo` clears the environment, so the `env_keep` line passes Marten's `RUN_*` and `PARAM_*` variables on to the script. Leave it out if the script does not need them. Treat these values as untrusted input in a script that runs as root.
-- The script and every folder above it must be owned by root and not writable by `runner`, otherwise `runner` could change what runs as root:
+- List the full path and, if the command takes arguments, the exact arguments. A command without arguments in `sudoers` allows it with **any** arguments; `/usr/local/sbin/marten-backup-offsite ""` allows it only without arguments.
+- `sudo` clears the environment, so the `env_keep` line passes Marten's `RUN_*` and `PARAM_*` variables on to the wrapper and the script it starts. Leave it out if the script does not need them. Treat these values as untrusted input in a script that runs as root.
+- The wrapper, the script and every folder above them must be owned by root and not writable by `runner`, otherwise `runner` could change what runs as root:
 
   ```sh
-  sudo chown root:root /opt/scripts /opt/scripts/backup.sh
-  sudo chmod 755 /opt/scripts /opt/scripts/backup.sh
+  sudo chown root:root /usr/local/sbin/marten-backup-offsite /opt/scripts /opt/scripts/backup.sh
+  sudo chmod 755 /usr/local/sbin/marten-backup-offsite /opt/scripts /opt/scripts/backup.sh
   ```
 
 - Never allow shells, editors, interpreters (`bash`, `python`, `vi`) or commands that run other commands (`find -exec`, `tar --to-command`), and never `ALL`.
 
-Call the command with `sudo -n` in the manifest, so a missing rule fails at once instead of waiting for a password:
+Call the wrapper with `sudo -n` in the manifest, so a missing rule fails at once instead of waiting for a password:
 
 ```yaml
 name: Backup offsite
 run:
   target: host
-  command: sudo -n /opt/scripts/backup.sh --offsite
+  command: sudo -n /usr/local/sbin/marten-backup-offsite
 timeout: 6h
 ```
 

@@ -145,7 +145,7 @@ run:
   command: /opt/scripts/backup.sh --offsite
 ```
 
-Nothing is copied to the host: the command must already exist there. See [host-ssh-setup.md](host-ssh-setup.md) for running commands as root through `sudo`.
+Nothing is copied to the host: the command must already exist there. See [host-ssh-setup.md](host-ssh-setup.md) for running commands as root through `sudo`: use a root-owned wrapper, as such commands may not be stopped by Marten and can die without their cleanup when the SSH session is lost.
 
 ### `params`
 
@@ -243,7 +243,7 @@ Maximum run time: a positive whole number followed by `s`, `m`, `h` or `d`. Defa
 timeout: 6h
 ```
 
-When the time is up, the run's whole process group gets SIGTERM, and SIGKILL 10 seconds later; the run ends with status timed out. Host runs are stopped the same way on the host.
+When the time is up, the run's whole process group gets SIGTERM, and SIGKILL 10 seconds later; the run ends with status timed out. Host runs are stopped the same way on the host, by the SSH user: a command run as root through `sudo` that does not end on SIGTERM cannot be killed this way and keeps running there (the run log says so); see [host-ssh-setup.md](host-ssh-setup.md#stopping-a-host-run-and-losing-the-session).
 
 ### `keep_runs`
 
