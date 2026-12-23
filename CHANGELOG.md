@@ -7,6 +7,7 @@ All notable changes to Marten are documented in this file. The format is based o
 ### Fixed
 
 - An open live-log page no longer blocks stopping the container: live-log streams end when the shutdown starts, so active runs are interrupted gracefully (SIGTERM, then SIGKILL after 3 s) instead of the container being killed after 10 s. The example `compose.yaml` sets `stop_grace_period: 1m` to leave time for stopping host runs over SSH. The last buffered lines of a run's log are no longer lost when the shutdown interrupts a run while its log is being closed.
+- A `script.yaml` with an impossible date, an integer with more than 4300 digits, a huge `timeout` or a YAML alias bomb no longer stops discovery or startup: the script is listed with an error. A huge `SESSION_MAX_AGE` is a normal configuration error, and a script list reload that fails is retried on the next check ([#103](https://github.com/DTroczyk/marten/issues/103)).
 
 ## [0.1.0] - 2026-12-17
 

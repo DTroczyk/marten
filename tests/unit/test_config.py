@@ -165,6 +165,12 @@ def test_session_max_age_uses_duration_format(env: pytest.MonkeyPatch) -> None:
     assert problem.startswith("SESSION_MAX_AGE: invalid duration '3600'")
 
 
+def test_session_max_age_too_long_is_a_configuration_error(env: pytest.MonkeyPatch) -> None:
+    env.setenv("SESSION_MAX_AGE", "99999999999999d")
+    [problem] = problems(env)
+    assert problem.startswith("SESSION_MAX_AGE: duration is too long")
+
+
 def test_invalid_language_is_rejected(env: pytest.MonkeyPatch) -> None:
     env.setenv("DEFAULT_LANGUAGE", "Polish")
     assert problems(env) == ["DEFAULT_LANGUAGE: must be a language code such as en or pl"]

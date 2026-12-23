@@ -43,6 +43,8 @@ DEFAULT_TIMEOUT = timedelta(hours=1)
 _CRON_PROBE_START = datetime(2000, 1, 1, tzinfo=UTC)
 MIN_KEEP_RUNS = 1
 MAX_KEEP_RUNS = 100
+MAX_REPORTED_ERRORS = 50
+"""Validation errors listed for one manifest; the rest are summed up in one more error."""
 
 # YAML is typed, so values are not coerced (``name: 123`` is an error, not "123").
 _CONFIG = ConfigDict(extra="forbid", strict=True, use_attribute_docstrings=True)
@@ -399,11 +401,15 @@ def load_manifest(data: object, *, script_dir: Path, host_names: Collection[str]
 
     ``host_names`` are the configured hosts ``run.target`` may name besides ``local``.
     Checking a local command touches the file system, so call it off the event loop.
-    Raises :class:`InvalidManifestError` with field-level errors.
+    Raises :class:`InvalidManifestError` with field-level errors: the first
+    :data:`MAX_REPORTED_ERRORS`, then one error that counts the rest.
     """
     context = ManifestContext(script_dir=script_dir, host_names=frozenset(host_names))
     try:
         return ScriptManifest.model_validate(data, context=context)
     except ValidationError as exc:
-        errors = [_to_manifest_error(error) for error in exc.errors(include_input=False)]
+        details = exc.errors(include_input=False)
+        errors = [_to_manifest_error(error) for error in details[:MAX_REPORTED_ERRORS]]
+        if len(details) > MAX_REPORTED_ERRORS:
+            errors.append(ManifestError("", f"... and {len(details) - MAX_REPORTED_ERRORS} more"))
         raise InvalidManifestError(errors) from None
