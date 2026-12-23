@@ -41,14 +41,15 @@ async def test_lines_are_buffered_until_the_flush_interval(tmp_path: Path) -> No
     await writer.write(line(2, "second", "stderr"))
     assert not path.exists()
     assert writer.written_seq == 0
-    for _ in range(100):
-        if path.exists():
+    # written_seq is updated only after the flush thread has returned; the file appears earlier.
+    for _ in range(500):
+        if writer.written_seq == 2:
             break
         await asyncio.sleep(0.01)
+    assert writer.written_seq == 2
     assert read_log(path) == (
         "2026-12-11T10:00:00.123Z out | first\n2026-12-11T10:00:00.123Z err | second\n"
     )
-    assert writer.written_seq == 2
     await writer.close()
 
 
