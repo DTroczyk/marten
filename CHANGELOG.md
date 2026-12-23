@@ -4,6 +4,17 @@ All notable changes to Marten are documented in this file. The format is based o
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-23
+
+Security fixes, more fixes from the review of 0.1.0 and a polished UI. Upgrading is recommended.
+
+When upgrading, note:
+
+- Everyone is signed out once, because sessions are now bound to the password hash ([#109](https://github.com/DTroczyk/marten/issues/109)).
+- The app log on stderr is now masked with the app's secret settings and the secrets of active runs ([#136](https://github.com/DTroczyk/marten/issues/136)).
+- Behind a reverse proxy, pass the original `Host` header (nginx: `proxy_set_header Host $host;`) so that signing in after an expired session returns to the page you were on ([#107](https://github.com/DTroczyk/marten/issues/107)).
+- Host commands run through `sudo`: read the new section of the host setup guide on stopping them and on the recommended wrapper ([#128](https://github.com/DTroczyk/marten/issues/128)).
+
 ### Security
 
 - The login rate limit counts an IPv6 client by its /64 network, so rotating through addresses of one network no longer gives fresh attempts (IPv4 is unchanged; an IPv4-mapped IPv6 address counts as its IPv4 address). Logs and the `LoginFailed` event still show the full address. Login attempts that wait for their turn are capped at 4, at most one per client; a further attempt gets 429 with `Retry-After: 3` straight away instead of queueing without bound and delaying the owner's login. A client that is already rate-limited is answered before it queues, so it cannot fill the queue. A login request cancelled during the password check now keeps the check slot until the check ends, so two checks never run at once ([#105](https://github.com/DTroczyk/marten/issues/105)).
@@ -71,6 +82,7 @@ The first release: a working panel for running scripts on one server.
 - **SQLite database** migrated automatically at startup with Alembic; on shutdown, runs that have ended finish deleting old runs before the database is closed.
 - **Container image** on GHCR (`ghcr.io/dtroczyk/marten:0.1.0`, `0.1`, `latest`), non-root with `PUID`/`PGID`, Docker secrets through `<NAME>_FILE`, a `/health` endpoint for health checks and `marten hash-password` to create the password hash ([ADR 0009](docs/adr/0009-image-distribution.md)). Installation: [README](README.md#installation).
 
-[Unreleased]: https://github.com/DTroczyk/marten/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/DTroczyk/marten/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/DTroczyk/marten/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/DTroczyk/marten/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/DTroczyk/marten/releases/tag/v0.1.0

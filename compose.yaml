@@ -4,7 +4,7 @@
 # stable release and `beta` the newest pre-release (see README).
 services:
   marten:
-    image: ghcr.io/dtroczyk/marten:0.1.1
+    image: ghcr.io/dtroczyk/marten:0.1.2
     container_name: marten
     restart: unless-stopped
     # On stop, active runs get SIGTERM and a grace period before the app exits; host runs over
