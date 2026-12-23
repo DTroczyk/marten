@@ -424,8 +424,9 @@ async def test_unexpected_error_preparing_the_run_fails_it(
 
 
 async def test_run_is_released_when_its_failure_cannot_be_recorded(
-    harness: Harness, caplog: pytest.LogCaptureFixture
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    monkeypatch.setattr(service_module, "FINISH_RETRY_DELAY", 0)
     harness.add_script("doomed", "true\n", concurrency="queue")
     await harness.registry.reload()
 
@@ -1073,3 +1074,61 @@ async def test_display_masker_is_none_when_secrets_are_not_known(harness: Harnes
     assert await harness.service.display_masker("pin") is None
     secrets.write_bytes(b"PIN=\xff\xfe\n")
     assert await harness.service.display_masker("pin") is None
+
+
+class FlakyUpdates:
+    """Wraps ``RunService._update_active`` to raise once for updates setting ``status``."""
+
+    def __init__(self, service: RunService, status: RunStatus) -> None:
+        self.inner = service._update_active
+        self.status = status
+        self.failures = 0
+
+    async def __call__(self, run_ids: Collection[int], **values: object) -> bool:
+        if values.get("status") is self.status and not self.failures:
+            self.failures += 1
+            raise OSError("database is locked")
+        return await self.inner(run_ids, **values)
+
+
+async def test_result_is_recorded_on_retry_after_a_transient_database_error(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(service_module, "FINISH_RETRY_DELAY", 0)
+    harness.add_script("fine", "echo done\n")
+    await harness.registry.reload()
+    flaky = FlakyUpdates(harness.service, RunStatus.SUCCEEDED)
+    with patch.object(harness.service, "_update_active", flaky):
+        run = await harness.run("fine")
+    assert flaky.failures == 1
+    assert run.status is RunStatus.SUCCEEDED
+    assert run.exit_code == 0
+    assert harness.lines() == ["done"]
+    assert (
+        INTERNAL_ERROR_LINE not in log_path(harness.settings.data_dir, "fine", run.id).read_text()
+    )
+    types = [event.type for event in harness.events.events]
+    assert types == [EventType.RUN_STARTED, EventType.RUN_OUTPUT, EventType.RUN_FINISHED]
+    assert f"Recording the end of run {run.id} failed; retrying" in caplog.text
+
+
+async def test_queued_run_that_cannot_be_started_fails_without_run_started(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("line", "true\n", params=PARAMS, concurrency="queue")
+    await harness.registry.reload()
+    first = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    await gated.wait_started(first)
+    second = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    flaky = FlakyUpdates(harness.service, RunStatus.RUNNING)
+    with patch.object(harness.service, "_update_active", flaky):
+        await finish(harness, gated, first)
+        await asyncio.wait_for(harness.service.wait(second), 5)
+    run = await harness.row(second)
+    assert flaky.failures == 1
+    assert run.status is RunStatus.FAILED
+    assert run.exit_code == CANNOT_START_EXIT_CODE
+    assert run.started_at is None
+    assert second not in gated.started
+    assert run_events(harness, second) == [EventType.RUN_OUTPUT, EventType.RUN_FAILED]
+    assert harness.lines()[-1] == INTERNAL_ERROR_LINE
