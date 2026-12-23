@@ -1,7 +1,8 @@
 // Live run log (run detail page): appends the lines of the run's Server-Sent Events stream
 // to the log element and reloads the page when the run ends, to show its final state.
-// Lines are added as text, never as HTML. Like the log file, the view keeps about the last
-// 5 MB of text.
+// Every "log" event carries a JSON list of [time, at, stderr, text] lines, rendered like the
+// finished log: the local time and the text in columns, standard error highlighted. Text is
+// added as text, never as HTML. Like the log file, the view keeps about the last 5 MB of text.
 (function () {
   "use strict";
   var MAX_CHARS = 6 * 1024 * 1024;
@@ -11,25 +12,53 @@
   if (!log || !window.EventSource) {
     return;
   }
+  var stderrLabel = log.dataset.stderrLabel || "";
   var size = 0;
   var source = new EventSource(log.dataset.streamUrl);
 
+  function lineElement(line) {
+    var row = document.createElement("div");
+    row.className = line[2] ? "log-line log-stderr" : "log-line";
+    var time = document.createElement(line[0] ? "time" : "span");
+    time.className = "log-time";
+    if (line[0]) {
+      time.dateTime = line[1];
+      time.textContent = line[0];
+    }
+    var text = document.createElement("span");
+    text.className = "log-text";
+    if (line[2]) {
+      var label = document.createElement("span");
+      label.className = "visually-hidden";
+      label.textContent = stderrLabel + " ";
+      text.append(label);
+    }
+    text.append(line[3]);
+    row.append(time, " ", text);
+    return row;
+  }
+
   function trim() {
-    var text = log.textContent;
-    var start = text.indexOf("\n", text.length - KEEP_CHARS) + 1;
-    log.textContent = text.slice(start);
-    size = log.textContent.length;
+    while (size > KEEP_CHARS && log.firstChild) {
+      size -= log.firstChild.textContent.length;
+      log.removeChild(log.firstChild);
+    }
   }
 
   // Every connection, including an automatic reconnection, starts with the whole log.
   source.addEventListener("open", function () {
-    log.textContent = "";
+    log.replaceChildren();
     size = 0;
   });
   source.addEventListener("log", function (event) {
     var atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
-    log.append(event.data + "\n");
-    size += event.data.length + 1;
+    var rows = document.createDocumentFragment();
+    JSON.parse(event.data).forEach(function (line) {
+      var row = lineElement(line);
+      size += row.textContent.length;
+      rows.append(row);
+    });
+    log.append(rows);
     if (size > MAX_CHARS) {
       trim();
     }

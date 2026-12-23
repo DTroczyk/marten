@@ -25,13 +25,13 @@
             {% set run = script.last_run %}
             <a href="{{ url_path('run_detail', run_id=run.id) }}"
                class="status-{{ run.status.value }}">{{ run_status(run.status) }}</a>,
-            {{ timestamp(run.started_at or run.created_at, "short") }}
+            {{ timestamp(run.started_at or run.created_at) }}
             {% else %}
             {{ _("Never") }}
             {% endif %}
           </dd>
           <dt>{{ _("Next run") }}</dt>
-          <dd>{% if script.next_run %}{{ timestamp(script.next_run, "short") }}{% else %}{{ _("Not scheduled") }}{% endif %}</dd>
+          <dd>{% if script.next_run %}{{ timestamp(script.next_run) }}{% else %}{{ _("Not scheduled") }}{% endif %}</dd>
         </dl>
       </article>
     </li>

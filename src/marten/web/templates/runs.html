@@ -11,7 +11,7 @@
       <select id="filter-script" name="script">
         <option value="">{{ _("All scripts") }}</option>
         {% for script in scripts %}
-        <option value="{{ script }}"{% if script == filters.script %} selected{% endif %}>{{ script }}</option>
+        <option value="{{ script }}"{% if script == filters.script %} selected{% endif %}>{{ script_names.get(script, script) }}</option>
         {% endfor %}
       </select>
     </label>

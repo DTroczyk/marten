@@ -1,12 +1,15 @@
 {% extends "base.html" %}
-{% block title %}{{ _("Run %(id)s", id=run.id) }} · Marten{% endblock %}
+{% block title %}{{ _("Run #%(id)s", id=run.id) }} · Marten{% endblock %}
 {% block content %}
 {% from "_labels.html" import run_status, run_trigger, run_target, timestamp, param_error with context %}
 {% from "_param_fields.html" import form_problems with context %}
 <article>
   <hgroup>
-    <h1>{{ _("Run %(id)s", id=run.id) }}</h1>
-    <p><a href="{{ url_path('script_detail', script_id=run.script_id) }}">{{ run.script_id }}</a></p>
+    <h1>{{ _("Run #%(id)s", id=run.id) }}</h1>
+    <p>
+      <a href="{{ url_path('script_detail', script_id=run.script_id) }}">{{ script_name }}</a>
+      {% if script_name != run.script_id %}<code>{{ run.script_id }}</code>{% endif %}
+    </p>
   </hgroup>
   <dl class="facts">
     <dt>{{ _("Status") }}</dt>
@@ -68,8 +71,9 @@
   {% endif %}
   <h2>{{ _("Log") }}</h2>
   {% if live %}
-  <pre class="run-log" tabindex="0"
-       data-stream-url="{{ url_path('run_log_stream', run_id=run.id) }}"></pre>
+  <div class="run-log" tabindex="0" role="log" aria-label="{{ _('Log') }}"
+       data-stream-url="{{ url_path('run_log_stream', run_id=run.id) }}"
+       data-stderr-label="{{ _('Error output:') }}"></div>
   <script src="{{ url_path('static', path='js/run-log.js') }}" defer></script>
   <noscript>
     <p>
@@ -80,7 +84,14 @@
   {% elif log_text is none %}
   <p class="error">{{ _("The log file cannot be read.") }}</p>
   {% elif log_text %}
-  <pre class="run-log" tabindex="0">{{ log_text }}</pre>
+  <div class="run-log" tabindex="0" role="region" aria-label="{{ _('Log') }}">
+    {%- for line in log_lines %}
+    <div class="log-line{% if line.stderr %} log-stderr{% endif %}">
+      {%- if line.time %}<time class="log-time" datetime="{{ line.at }}">{{ line.time }}</time>{% else %}<span class="log-time"></span>{% endif %}
+      <span class="log-text">{% if line.stderr %}<span class="visually-hidden">{{ _("Error output:") }} </span>{% endif %}{{ line.text }}</span>
+    </div>
+    {%- endfor %}
+  </div>
   {% elif run.status.value == "skipped" %}
   <p>{{ _("This run was skipped because the script was already running.") }}</p>
   {% else %}

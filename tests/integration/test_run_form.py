@@ -185,8 +185,8 @@ async def test_submitting_starts_a_manual_run(panel: Panel) -> None:
         "csrf_token": "not the token",
     }
     page = await panel.client.get(response.headers["location"])
-    assert "out | Hello|a\n" in page.text
-    assert "b|2.5|false|slow|not the token\n" in page.text
+    assert '<span class="log-text">Hello|a</span>' in page.text
+    assert '<span class="log-text">b|2.5|false|slow|not the token</span>' in page.text
 
 
 async def test_script_without_params_runs(panel: Panel) -> None:

@@ -145,7 +145,7 @@ async def stop_with_an_open_stream(tmp_path: Path, marker: Path) -> None:
 
         async with client.stream("GET", f"{run_path}/log/stream", timeout=None) as stream:
             chunks = stream.aiter_text()
-            assert "out | started" in await anext(chunks)
+            assert 'false, "started"]' in await anext(chunks)
             server.send_signal(signal.SIGTERM)
             async with asyncio.timeout(SHUTDOWN_BUDGET):
                 rest = [chunk async for chunk in chunks]

@@ -10,6 +10,12 @@ All notable changes to Marten are documented in this file. The format is based o
 - Changing the password now signs out every session: the session cookie signature is bound to `APP_PASSWORD_HASH`, so a stolen cookie no longer stays valid for up to `SESSION_MAX_AGE` after a password change. Rotating `APP_SECRET_KEY` still signs out every session too; the README now says so. Upgrading to this version signs everyone out once ([#109](https://github.com/DTroczyk/marten/issues/109)).
 - An error logged while a run was prepared or executed (e.g. an exception from the executor or from SSH) could quote that run's script secrets, and its `AppError` event sent them to the event sinks unmasked; the app log on stderr showed them too. `AppError` events and the app log are now masked with the script secrets of every queued or running run as well as the app's secret settings (the app log was not masked at all before). A script secret is still not masked in an error logged while no run of its script is active. While a run is active, each of its secrets of 4 or more characters is masked in every app log line and traceback, so a short value such as `prod` can also hide unrelated words in the app log; the app's own secret settings are now masked on stderr too ([#136](https://github.com/DTroczyk/marten/issues/136)).
 
+### Changed
+
+- Every page shows dates in one form: a medium date and the time without seconds (`24 gru 2026, 01:00`) ([#129](https://github.com/DTroczyk/marten/issues/129)).
+- Run logs show each line's local time (`HH:MM:SS`) and text in columns, without the `out |` marker; standard error lines are highlighted, also in the live view. The log file format is unchanged; the live log stream now sends JSON lines ([#129](https://github.com/DTroczyk/marten/issues/129)).
+- Run lists, the run filter and the run page show the script's name instead of its id (the run page also shows the id); runs are titled "Run #6" everywhere ([#129](https://github.com/DTroczyk/marten/issues/129)).
+
 ### Fixed
 
 - The run filters no longer render the "Filter" button as a tall pill: the selects and the button share one row on wide screens and stack on phones ([#129](https://github.com/DTroczyk/marten/issues/129)).

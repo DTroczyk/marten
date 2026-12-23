@@ -19,8 +19,10 @@ compactions never overlap.
 import asyncio
 import logging
 import os
+import re
 from collections.abc import Callable
-from datetime import UTC
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from marten.runner.output import OutputLine
@@ -49,6 +51,34 @@ def format_line(line: OutputLine) -> str:
     """The log file form of ``line``, without the line break."""
     timestamp = line.timestamp.astimezone(UTC).isoformat(timespec="milliseconds")
     return f"{timestamp.removesuffix('+00:00')}Z {_STREAM_MARKERS[line.stream]} | {line.text}"
+
+
+@dataclass(frozen=True)
+class LogLine:
+    """A line of a log file read back: when it was written, its stream and its text.
+
+    ``timestamp`` is ``None`` for a line that is not in the log file form, such as
+    :data:`TRUNCATION_MARKER`; such a line counts as standard output.
+    """
+
+    timestamp: datetime | None
+    stderr: bool
+    text: str
+
+
+_LINE_FORM = re.compile(r"(?P<at>\d{4}-\d\d-\d\dT[0-9:.]+Z) (?P<stream>out|err) \| ")
+
+
+def parse_line(line: str) -> LogLine:
+    """Split a line of a log file (without its line break) as :func:`format_line` wrote it."""
+    match = _LINE_FORM.match(line)
+    if match is None:
+        return LogLine(None, False, line)
+    try:
+        timestamp = datetime.fromisoformat(match["at"])
+    except ValueError:
+        return LogLine(None, False, line)
+    return LogLine(timestamp, match["stream"] == "err", line[match.end() :])
 
 
 async def _in_thread[**P, T](function: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:

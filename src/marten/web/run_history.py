@@ -6,11 +6,12 @@ shows the newest runs older than the given id. Values that do not fit (an unknow
 or status, a ``before`` that is not a positive id) are ignored, never an error.
 """
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from marten.db.models import RunStatus
+from marten.manifest import ScriptEntry
 from marten.masking import Masker
 from marten.runner.params import format_param
 from marten.web.ids import parse_database_id
@@ -71,3 +72,8 @@ def shown_params(params: Mapping[str, Any], masker: Masker) -> list[ShownParam]:
         text = format_param(value) if isinstance(value, str | int | float | bool) else str(value)
         shown.append(ShownParam(name, masker.mask(text)))
     return shown
+
+
+def script_names(entries: Iterable[ScriptEntry]) -> dict[str, str]:
+    """The name of every script with a valid manifest, by id; pages show the others by id."""
+    return {entry.id: entry.manifest.name for entry in entries if entry.manifest is not None}

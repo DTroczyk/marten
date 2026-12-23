@@ -24,8 +24,9 @@
 {% if target == "local" %}{{ _("Local") }}{% else %}{{ target }}{% endif %}
 {%- endmacro %}
 
-{% macro timestamp(value, width="medium") -%}
-<time datetime="{{ value.isoformat() }}">{{ value | datetime(width) }}</time>
+{#- A point in time in the one form used on every page: medium date, time without seconds. -#}
+{% macro timestamp(value) -%}
+<time datetime="{{ value.isoformat() }}">{{ value | timestamp }}</time>
 {%- endmacro %}
 
 {% macro param_error(code, max_kib) -%}

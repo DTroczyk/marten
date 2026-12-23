@@ -33,10 +33,18 @@ from marten.runner.params import (
     ParamError,
 )
 from marten.runner.service import RunService
+from marten.web.i18n import Localization, request_localization
 from marten.web.ids import parse_database_id
 from marten.web.rendering import render
 from marten.web.run_form import FormProblem, form_problems
-from marten.web.run_history import RunFilters, ShownParam, parse_run_filters, shown_params
+from marten.web.run_history import (
+    RunFilters,
+    ShownParam,
+    parse_run_filters,
+    script_names,
+    shown_params,
+)
+from marten.web.run_log import ShownLogLine, log_lines_json, shown_log_lines
 from marten.web.sse import KEEPALIVE_COMMENT, sse_event
 from marten.web.urls import url_path
 
@@ -65,9 +73,16 @@ def _with_query(path: str, params: Mapping[str, str]) -> str:
 
 async def _filters(request: Request, session: AsyncSession) -> tuple[RunFilters, list[str]]:
     """The filters of the request and the scripts that can be chosen: every discovered
-    script and every script that has runs."""
-    discovered = {entry.id for entry in _registry(request).entries}
-    scripts = sorted(discovered.union(await run_script_ids(session)))
+    script and every script that has runs, by name."""
+    entries = _registry(request).entries
+    names = script_names(entries)
+    ids = {entry.id for entry in entries}.union(await run_script_ids(session))
+
+    def by_name(script: str) -> tuple[str, str]:
+        name: str = names.get(script) or script
+        return name.casefold(), script
+
+    scripts = sorted(ids, key=by_name)
     return parse_run_filters(request.query_params, scripts), scripts
 
 
@@ -90,6 +105,7 @@ async def _runs_context(
     return {
         "runs": runs[:RUNS_PER_PAGE],
         "show_script": True,
+        "script_names": script_names(_registry(request).entries),
         "poll_url": _with_query(fragment_path, filters.query(before=filters.before)),
         "older_url": _with_query(list_path, filters.query(before=older)) if older else None,
         "newest_url": _with_query(list_path, filters.query()) if filters.before else None,
@@ -152,6 +168,11 @@ async def _run_page(
         settings: Settings = request.app.state.settings
         path = log_path(settings.data_dir, run.script_id, run.id)
         log_text = await asyncio.to_thread(load_log, path)
+    log_lines: list[ShownLogLine] = []
+    if log_text:
+        lines = log_text.removesuffix("\n").split("\n")
+        localization = request_localization(request)
+        log_lines = await asyncio.to_thread(shown_log_lines, lines, localization)
     params: list[ShownParam] | None = []
     if run.params:
         masker = await runs.display_masker(run.script_id)
@@ -161,6 +182,8 @@ async def _run_page(
         "run": run,
         "live": live,
         "log_text": log_text,
+        "log_lines": log_lines,
+        "script_name": entry.manifest.name if entry and entry.manifest else run.script_id,
         "section": "runs",
         "params": params,
         "can_rerun": entry is not None and entry.valid,
@@ -211,7 +234,8 @@ async def rerun(request: Request, run_id: str) -> Response:
 async def run_log_stream(request: Request, run_id: str) -> Response:
     """The run's log as Server-Sent Events: ``log`` events, then ``end`` with the status.
 
-    ``log`` carries lines of the log file; ``end`` is sent when the run has ended. When the
+    ``log`` carries new lines of the log file as a JSON list of ``[time, at, stderr, text]``
+    (:func:`~marten.web.run_log.log_lines_json`); ``end`` is sent when the run has ended. When the
     reader falls behind the stream closes without ``end``, and the browser reconnects and
     receives the whole log again. The same happens when the server starts shutting down,
     so that open streams do not hold up the shutdown.
@@ -227,12 +251,14 @@ async def run_log_stream(request: Request, run_id: str) -> Response:
         stop=request.app.state.shutting_down,
     )
     return StreamingResponse(
-        _log_events(request, run.id, items), media_type="text/event-stream", headers=SSE_HEADERS
+        _log_events(request, run.id, items, request_localization(request)),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
     )
 
 
 async def _log_events(
-    request: Request, run_id: int, items: AsyncGenerator[LogItem]
+    request: Request, run_id: int, items: AsyncGenerator[LogItem], localization: Localization
 ) -> AsyncIterator[str]:
     """Encode the items of :func:`follow_log` as SSE; ``end`` carries the final status.
 
@@ -249,4 +275,5 @@ async def _log_events(
             elif item is StreamEnd.OVERFLOW:
                 return
             else:
-                yield sse_event("log", "\n".join(item))
+                data = await asyncio.to_thread(log_lines_json, item, localization)
+                yield sse_event("log", data)

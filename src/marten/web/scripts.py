@@ -43,6 +43,7 @@ from marten.web.run_form import (
     form_problems,
     submitted_params,
 )
+from marten.web.run_history import script_names
 from marten.web.urls import url_path
 
 RECENT_RUNS_PER_SCRIPT = 20
@@ -122,6 +123,7 @@ async def _runs_context(
     return {
         "runs": await recent_runs(session, script_id=script_id, limit=RECENT_RUNS_PER_SCRIPT),
         "show_script": False,
+        "script_names": script_names(_registry(request).entries),
         "poll_url": url_path(request, "script_runs_fragment", script_id=script_id),
         "older_url": None,
         "newest_url": None,

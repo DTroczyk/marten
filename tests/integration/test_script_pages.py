@@ -15,7 +15,7 @@ from marten.db.models import ScheduledRun
 from marten.db.types import utcnow
 from marten.main import create_app
 from marten.scheduler.cron import next_fire_time
-from marten.web.formatting import format_datetime
+from marten.web.formatting import format_timestamp
 from marten.web.i18n import LANGUAGE_COOKIE
 from tests.integration.test_auth import PASSWORD_HASH, running, sign_in
 from tests.integration.test_run_pages import PREFIX, Panel
@@ -78,8 +78,8 @@ def card(html: str, script_id: str) -> str:
     return match.group(0)
 
 
-def short_datetime(value: Any, language: str = "en") -> str:
-    return format_datetime(value, Locale.parse(language), WARSAW, "short")
+def shown_timestamp(value: Any, language: str = "en") -> str:
+    return format_timestamp(value, Locale.parse(language), WARSAW)
 
 
 async def test_pages_require_authentication(scripts_env: pytest.MonkeyPatch) -> None:
@@ -132,7 +132,7 @@ async def test_script_list_shows_every_script(panel: Panel) -> None:
     assert "Never" in backup
     expected = next_fire_time(NIGHTLY, WARSAW, utcnow())
     assert expected is not None
-    assert f'<time datetime="{expected.isoformat()}">{short_datetime(expected)}</time>' in backup
+    assert f'<time datetime="{expected.isoformat()}">{shown_timestamp(expected)}</time>' in backup
     assert "Invalid manifest" not in backup
 
     hello = card(html, "hello")
@@ -151,7 +151,7 @@ async def test_script_list_in_polish(panel: Panel) -> None:
     assert "<title>Skrypty · Marten</title>" in html
     expected = next_fire_time(NIGHTLY, WARSAW, utcnow())
     assert expected is not None
-    assert short_datetime(expected, "pl") in html
+    assert shown_timestamp(expected, "pl") in html
     for text in ("Lokalnie", "Nigdy", "Nieprawidłowy manifest", "Brak harmonogramu", "Wyloguj"):
         assert text in html
     assert "Never" not in html
@@ -256,7 +256,11 @@ async def test_run_list_shows_runs_of_every_script(panel: Panel) -> None:
     assert "<title>Runs · Marten</title>" in html
     assert f'href="{PREFIX}/runs" aria-current="page">Runs</a>' in html
     assert html.index(f">#{backup}</a>") < html.index(f">#{hello}</a>")
-    assert f'<a href="{PREFIX}/scripts/hello">hello</a>' in html
+    # Scripts are shown by name; the filter lists them by name too.
+    assert f'<a href="{PREFIX}/scripts/hello">Hello</a>' in html
+    assert html.index('<option value="hello">Hello</option>') < html.index(
+        '<option value="backup">Nightly &lt;backup&gt;</option>'
+    )
     assert f'hx-get="{PREFIX}/partials/runs"' in html
     # The filters are a form in a search landmark; Pico styles role="search" as a pill group.
     assert "<search>" in html

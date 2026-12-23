@@ -12,10 +12,12 @@ import pytest
 from marten.logs import writer as writer_module
 from marten.logs.writer import (
     TRUNCATION_MARKER,
+    LogLine,
     RunLogWriter,
     compact_log,
     format_line,
     load_log,
+    parse_line,
     read_log,
 )
 from marten.runner.output import OutputLine, Stream
@@ -32,6 +34,21 @@ def test_lines_have_a_utc_millisecond_timestamp_and_a_stream_marker() -> None:
     assert format_line(line(2, "oops", "stderr")) == "2026-12-11T10:00:00.123Z err | oops"
     warsaw = NOW.astimezone(timezone(timedelta(hours=1)))
     assert format_line(OutputLine(3, "stdout", "", warsaw)) == "2026-12-11T10:00:00.123Z out | "
+
+
+def test_parsed_lines_give_back_the_time_stream_and_text() -> None:
+    at = NOW.replace(microsecond=123000)
+    assert parse_line(format_line(line(1, "a | b"))) == LogLine(at, False, "a | b")
+    assert parse_line(format_line(line(2, "oops", "stderr"))) == LogLine(at, True, "oops")
+    assert parse_line(format_line(line(3, ""))) == LogLine(at, False, "")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [TRUNCATION_MARKER, "", "plain text", "2026-13-45T99:00:00.000Z out | bad date"],
+)
+def test_lines_in_another_form_are_text_without_a_time(text: str) -> None:
+    assert parse_line(text) == LogLine(None, False, text)
 
 
 async def test_lines_are_buffered_until_the_flush_interval(tmp_path: Path) -> None:

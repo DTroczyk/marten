@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-23 16:04+0000\n"
+"POT-Creation-Date: 2026-12-23 16:48+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -410,8 +410,8 @@ msgstr "Wróć na stronę główną"
 
 #: src/marten/web/templates/run.html
 #, python-format
-msgid "Run %(id)s"
-msgstr "Uruchomienie %(id)s"
+msgid "Run #%(id)s"
+msgstr "Uruchomienie #%(id)s"
 
 #: src/marten/web/templates/run.html
 msgid "Exit code"
@@ -465,6 +465,10 @@ msgstr "Nie można powtórzyć tego uruchomienia, bo skrypt już nie istnieje."
 #: src/marten/web/templates/run.html
 msgid "Log"
 msgstr "Log"
+
+#: src/marten/web/templates/run.html
+msgid "Error output:"
+msgstr "Wyjście błędów:"
 
 #: src/marten/web/templates/run.html
 msgid "This run is still in progress. Reload the page to see its latest output."
