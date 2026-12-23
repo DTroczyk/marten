@@ -208,6 +208,8 @@ def text_param(**overrides: Any) -> dict[str, Any]:
         ([text_param(default="a\0b")], "params.0.default", "NUL"),
         ([text_param(type="textarea", default="\0")], "params.0.default", "NUL"),
         ([text_param(type="select", options=["a", "b\0"])], "params.0.options.1", "NUL"),
+        ([text_param(default="a\ud800")], "params.0.default", "lone surrogates"),
+        ([text_param(type="select", options=["\udfff"])], "params.0.options.0", "lone surrogates"),
         ([text_param(type="number", default=float("nan"))], "params.0.default", "finite"),
         ([text_param(type="number", default=float("-inf"))], "params.0.default", "finite"),
     ],

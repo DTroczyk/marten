@@ -13,6 +13,7 @@ All notable changes to Marten are documented in this file. The format is based o
 
 - The app log no longer prints a line for every request to Seq: `httpx` and `httpcore` log at WARNING only. With `EVENT_SINKS=seq` they logged about one line per second at INFO while scripts produced output, and a user name and password written in `SEQ_URL` would have been printed ([#112](https://github.com/DTroczyk/marten/issues/112)).
 - Submitting a form (Run now, Cancel, Sign out) after the session expired, or after signing out in another tab, showed a blank page. It now leads to the login page, which returns to the form's page after signing in; that page is taken from the `Referer` header only when it comes from Marten's own address ([#107](https://github.com/DTroczyk/marten/issues/107)).
+- A run that ends on an unexpected error in Marten itself (e.g. its output folder cannot be created) is no longer left with an empty log and no end event: its log gets the line `marten: internal error`, it records exit code 127 like a run that cannot start, and `RunFailed` is emitted; the error itself goes only to the app log (and its `AppError` event). Recording a run's result is retried once if the database fails, so the real result is kept. Parameter values and `script.yaml` defaults and options with lone surrogates (e.g. `"\ud800"`) are rejected instead of failing the run ([#111](https://github.com/DTroczyk/marten/issues/111)).
 
 ## [0.1.1] - 2026-12-23
 

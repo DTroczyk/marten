@@ -6,6 +6,7 @@ The manifest package knows nothing about SSH: host names are passed in by the ca
 """
 
 import math
+import re
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -142,15 +143,27 @@ def _unknown_target_message(target: str, host_names: frozenset[str]) -> str:
     )
 
 
-def _check_no_nul(value: str) -> str:
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def has_lone_surrogate(value: str) -> bool:
+    """Whether ``value`` contains a lone surrogate (U+D800 to U+DFFF), which is not valid
+    Unicode text and cannot be encoded as UTF-8 (e.g. ``"\\ud800"`` in YAML or JSON)."""
+    return _LONE_SURROGATE.search(value) is not None
+
+
+def _check_text(value: str) -> str:
     if "\0" in value:
         msg = "must not contain NUL characters"
+        raise ValueError(msg)
+    if has_lone_surrogate(value):
+        msg = "must not contain lone surrogates (U+D800 to U+DFFF)"
         raise ValueError(msg)
     return value
 
 
-Text = Annotated[str, AfterValidator(_check_no_nul)]
-"""Text a run may get as a parameter value: without NUL characters."""
+Text = Annotated[str, AfterValidator(_check_text)]
+"""Text a run may get as a parameter value: without NUL characters or lone surrogates."""
 
 
 class _ParamBase(BaseModel):

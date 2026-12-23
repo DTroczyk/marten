@@ -59,7 +59,15 @@ from marten.runner.secrets import MissingSecretsError, SecretProvider
 from marten.runner.ssh import SshExecutor
 
 CANNOT_START_EXIT_CODE = 127
-"""Exit code recorded when the process cannot be started (the shell's "not found")."""
+"""Exit code recorded when the process cannot be started (the shell's "not found"), also
+after an unexpected error in the runner."""
+
+INTERNAL_ERROR_LINE = "marten: internal error"
+"""The stderr line a run gets after an unexpected error in the runner; the error itself goes
+only to the app log (and so to an ``AppError`` event)."""
+
+FINISH_RETRY_DELAY = 1.0
+"""Seconds to wait before trying once more to record how a run ended."""
 
 CLOSE_TIMEOUT = 10.0
 """Seconds :meth:`RunService.aclose` waits for ended runs to finish deleting old runs."""
@@ -387,37 +395,28 @@ class RunService:
         script and record the result; errors end the run, never the app.
 
         A run that waited reads its secrets again when it starts; a secret missing by then
-        fails the run like a process that cannot start.
+        fails the run like a process that cannot start, and so does an unexpected error
+        (:meth:`_fail_internal`).
         Once the run has ended, its log is closed and old runs of the script are deleted.
         """
         loop = asyncio.get_running_loop()
         started = loop.time()
         try:
-            if previous is not None:
-                # asyncio.wait, unlike awaiting the future, never cancels it.
-                await asyncio.wait({previous})
-                if not await self._dequeue(active):
-                    return
-                started = loop.time()
             try:
                 if previous is not None:
-                    prepared = await self._refetch_secrets(active, prepared)
-                request = await self._request(active, prepared)
-                result = await prepared.executor.run(request, partial(self._on_line, active))
-            except RunStartError as exc:
-                await self._on_line(active, "stderr", f"marten: {exc}")
-                result = ExecutionResult(exit_code=CANNOT_START_EXIT_CODE)
-            duration_ms = round((loop.time() - started) * 1000)
-            await self._finish(active, result, duration_ms)
-        except Exception:
-            logger.exception("Run %d of %s failed in the runner", active.run_id, active.script_id)
-            duration_ms = round((loop.time() - started) * 1000)
-            await self._update_active(
-                [active.run_id],
-                status=RunStatus.FAILED,
-                finished_at=utcnow(),
-                duration_ms=duration_ms,
-            )
+                    # asyncio.wait, unlike awaiting the future, never cancels it.
+                    await asyncio.wait({previous})
+                    if not await self._dequeue(active):
+                        return
+                    started = loop.time()
+                result = await self._run(active, prepared, refetch_secrets=previous is not None)
+            except Exception:
+                logger.exception(
+                    "Run %d of %s failed in the runner", active.run_id, active.script_id
+                )
+                await self._fail_internal(active, round((loop.time() - started) * 1000))
+            else:
+                await self._record_end(active, result, round((loop.time() - started) * 1000))
         finally:
             # The log is complete before readers learn that the run has ended.
             await active.log.close()
@@ -425,6 +424,64 @@ class RunService:
             self._runs.pop(active.run_id, None)
             self._release(active.script_id, active.ended)
         await self._apply_retention(active.script_id, prepared.manifest)
+
+    async def _run(
+        self, active: _ActiveRun, prepared: _PreparedRun, *, refetch_secrets: bool
+    ) -> ExecutionResult:
+        """Execute the script; a :class:`RunStartError` becomes a ``marten:`` line on stderr
+        and :data:`CANNOT_START_EXIT_CODE`."""
+        try:
+            if refetch_secrets:
+                prepared = await self._refetch_secrets(active, prepared)
+            request = await self._request(active, prepared)
+            return await prepared.executor.run(request, partial(self._on_line, active))
+        except RunStartError as exc:
+            await self._on_line(active, "stderr", f"marten: {exc}")
+            return ExecutionResult(exit_code=CANNOT_START_EXIT_CODE)
+
+    async def _record_end(
+        self, active: _ActiveRun, result: ExecutionResult, duration_ms: int
+    ) -> None:
+        """Record how the run ended with :meth:`_finish`, trying once more after
+        :data:`FINISH_RETRY_DELAY` seconds if that fails; never raises.
+
+        If the second attempt fails too, the run stays ``running`` until the next start of
+        the app marks it ``interrupted``.
+        """
+        try:
+            await self._finish(active, result, duration_ms)
+        except Exception:
+            logger.warning(
+                "Recording the end of run %d failed; retrying", active.run_id, exc_info=True
+            )
+        else:
+            return
+        await asyncio.sleep(FINISH_RETRY_DELAY)
+        try:
+            await self._finish(active, result, duration_ms)
+        except Exception:
+            logger.exception(
+                "Cannot record the end of run %d of %s; it stays running until the app restarts",
+                active.run_id,
+                active.script_id,
+            )
+
+    async def _fail_internal(self, active: _ActiveRun, duration_ms: int) -> None:
+        """End a run after an unexpected error like one that cannot start; never raises.
+
+        Used only when there is no result: the error came before or from the executor
+        (or from starting a queued run). The run log gets :data:`INTERNAL_ERROR_LINE`
+        (never the error itself, which may carry secrets), the run is recorded ``failed``
+        with :data:`CANNOT_START_EXIT_CODE` and ``RunFailed`` is emitted (see
+        :meth:`_record_end`). A queued run whose start cannot be recorded gets ``RunFailed``
+        without ``RunStarted``, as it never started.
+        """
+        try:
+            await self._on_line(active, "stderr", INTERNAL_ERROR_LINE)
+        except Exception:
+            logger.exception("Cannot write the internal error to the log of run %d", active.run_id)
+        result = ExecutionResult(exit_code=CANNOT_START_EXIT_CODE)
+        await self._record_end(active, result, duration_ms)
 
     async def _dequeue(self, active: _ActiveRun) -> bool:
         """Record a queued run ``running`` and emit ``RunStarted``.
