@@ -4,9 +4,22 @@ All notable changes to Marten are documented in this file. The format is based o
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-23
+
+Fixes found in a review of 0.1.0. Upgrading is recommended: the first entry is a security fix.
+
+### Security
+
+- `PUID` or `PGID` written with leading zeros (`00`, `000`) passed the root check, so the app ran as uid 0. The values are now normalised before the check, and 0 or a value out of range stops the container ([#100](https://github.com/DTroczyk/marten/issues/100)).
+
+### Changed
+
+- The app now runs with `PGID` as its only group: supplementary groups of an existing account with the same uid (e.g. `www-data` for `PUID=33`) are no longer added. Starting the container with `--user …:0` is refused ([#100](https://github.com/DTroczyk/marten/issues/100)).
+
 ### Fixed
 
-- An open live-log page no longer blocks stopping the container: live-log streams end when the shutdown starts, so active runs are interrupted gracefully (SIGTERM, then SIGKILL after 3 s) instead of the container being killed after 10 s. The example `compose.yaml` sets `stop_grace_period: 1m` to leave time for stopping host runs over SSH. The last buffered lines of a run's log are no longer lost when the shutdown interrupts a run while its log is being closed.
+- The Seq sink counts only 2xx answers as delivered. A redirect (e.g. http→https behind a reverse proxy) used to drop events without a warning; now the batch stays buffered, is retried, and a warning names the redirect target. Redirects are not followed ([#104](https://github.com/DTroczyk/marten/issues/104)).
+- An open live-log page no longer blocks stopping the container: live-log streams end when the shutdown starts, so active runs are interrupted gracefully (SIGTERM, then SIGKILL after 3 s) instead of the container being killed after 10 s. The example `compose.yaml` sets `stop_grace_period: 1m` to leave time for stopping host runs over SSH. The last buffered lines of a run's log are no longer lost when the shutdown interrupts a run while its log is being closed ([#101](https://github.com/DTroczyk/marten/issues/101)).
 - A `script.yaml` with an impossible date, an integer with more than 4300 digits, a huge `timeout` or a YAML alias bomb no longer stops discovery or startup: the script is listed with an error. A huge `SESSION_MAX_AGE` is a normal configuration error, and a script list reload that fails is retried on the next check ([#103](https://github.com/DTroczyk/marten/issues/103)).
 
 ## [0.1.0] - 2026-12-17
@@ -27,5 +40,6 @@ The first release: a working panel for running scripts on one server.
 - **SQLite database** migrated automatically at startup with Alembic; on shutdown, runs that have ended finish deleting old runs before the database is closed.
 - **Container image** on GHCR (`ghcr.io/dtroczyk/marten:0.1.0`, `0.1`, `latest`), non-root with `PUID`/`PGID`, Docker secrets through `<NAME>_FILE`, a `/health` endpoint for health checks and `marten hash-password` to create the password hash ([ADR 0009](docs/adr/0009-image-distribution.md)). Installation: [README](README.md#installation).
 
-[Unreleased]: https://github.com/DTroczyk/marten/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/DTroczyk/marten/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/DTroczyk/marten/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/DTroczyk/marten/releases/tag/v0.1.0
