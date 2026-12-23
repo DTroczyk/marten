@@ -4,6 +4,10 @@ All notable changes to Marten are documented in this file. The format is based o
 
 ## [Unreleased]
 
+### Security
+
+- The login rate limit counts an IPv6 client by its /64 network, so rotating through addresses of one network no longer gives fresh attempts (IPv4 is unchanged; an IPv4-mapped IPv6 address counts as its IPv4 address). Logs and the `LoginFailed` event still show the full address. Login attempts that wait for their turn are capped at 4, at most one per client; a further attempt gets 429 with `Retry-After: 3` straight away instead of queueing without bound and delaying the owner's login. A client that is already rate-limited is answered before it queues, so it cannot fill the queue. A login request cancelled during the password check now keeps the check slot until the check ends, so two checks never run at once ([#105](https://github.com/DTroczyk/marten/issues/105)).
+
 ### Fixed
 
 - The app log no longer prints a line for every request to Seq: `httpx` and `httpcore` log at WARNING only. With `EVENT_SINKS=seq` they logged about one line per second at INFO while scripts produced output, and a user name and password written in `SEQ_URL` would have been printed ([#112](https://github.com/DTroczyk/marten/issues/112)).

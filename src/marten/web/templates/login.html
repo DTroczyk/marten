@@ -7,6 +7,8 @@
   <p class="error" role="alert">{{ _("Wrong password.") }}</p>
   {% elif error == "rate_limited" %}
   <p class="error" role="alert">{{ _("Too many failed attempts. Try again later.") }}</p>
+  {% elif error == "busy" %}
+  <p class="error" role="alert">{{ _("Too many sign-in attempts at once. Try again in a moment.") }}</p>
   {% elif error == "form_expired" %}
   <p class="error" role="alert">{{ _("The form expired. Please try again.") }}</p>
   {% endif %}

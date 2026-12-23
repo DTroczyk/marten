@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 16:17+0000\n"
+"POT-Creation-Date: 2026-12-23 16:03+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -379,6 +379,10 @@ msgstr "Nieprawidłowe hasło."
 #: src/marten/web/templates/login.html
 msgid "Too many failed attempts. Try again later."
 msgstr "Zbyt wiele nieudanych prób. Spróbuj ponownie później."
+
+#: src/marten/web/templates/login.html
+msgid "Too many sign-in attempts at once. Try again in a moment."
+msgstr "Zbyt wiele jednoczesnych prób logowania. Spróbuj ponownie za chwilę."
 
 #: src/marten/web/templates/login.html
 msgid "The form expired. Please try again."

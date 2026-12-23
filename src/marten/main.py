@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from marten import __version__
 from marten.auth.authenticator import create_authenticator
+from marten.auth.ratelimit import LoginGate
 from marten.auth.sessions import SessionManager
 from marten.config import Settings, inherited_script_environment, load_settings
 from marten.db.engine import create_engine, create_sessionmaker, database_url
@@ -128,7 +129,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.sessions = sessions
     app.state.authenticator = authenticator
     # Login attempts are checked one at a time (rate limit consistency, argon2 memory).
-    app.state.login_lock = asyncio.Lock()
+    app.state.login_gate = LoginGate()
     app.state.i18n = I18n.from_settings(settings)
     app.state.templates = create_templates()
     app.add_exception_handler(AuthenticationRequired, handle_authentication_required)

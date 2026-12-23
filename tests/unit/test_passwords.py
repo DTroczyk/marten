@@ -1,5 +1,11 @@
 """Tests for argon2 password hashing."""
 
+import asyncio
+import threading
+
+import pytest
+
+from marten.auth import passwords
 from marten.auth.passwords import hash_password, verify_password
 
 
@@ -18,3 +24,29 @@ def test_hashes_are_salted() -> None:
 async def test_invalid_hash_never_verifies() -> None:
     assert not await verify_password("not-a-hash", "anything")
     assert not await verify_password("$argon2id$v=19$m=8,t=1,p=1$broken", "anything")
+
+
+async def test_cancelled_verification_waits_for_the_worker_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_verify(_password_hash: str, _password: str) -> bool:
+        started.set()
+        release.wait(timeout=10)
+        return False
+
+    monkeypatch.setattr(passwords, "_verify", slow_verify)
+    task = asyncio.create_task(verify_password("hash", "password"))
+    await asyncio.to_thread(started.wait, 10)
+    task.cancel()
+    for _ in range(20):
+        await asyncio.sleep(0.005)
+    # Cancelled twice: the task still waits for argon2 to finish in its thread.
+    task.cancel()
+    await asyncio.sleep(0.01)
+    assert not task.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
