@@ -3,16 +3,18 @@
 The whole session lives in one cookie signed with ``APP_SECRET_KEY`` and a timestamp, so
 there is no server-side session store. A cookie older than ``SESSION_MAX_AGE`` is rejected
 by the signature check even if the browser still sends it. Logging out removes the cookie
-from the browser; a copy of the cookie taken earlier stays valid until it expires.
+from the browser; a copy of the cookie taken earlier stays valid until it expires, until the
+password changes or until ``APP_SECRET_KEY`` is rotated (see :func:`session_salt`).
 """
 
+import hashlib
 import secrets
 import time
 from dataclasses import dataclass
 from datetime import timedelta
 
 from itsdangerous import BadData, URLSafeTimedSerializer
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, SecretStr, ValidationError
 from starlette.requests import HTTPConnection
 from starlette.responses import Response
 
@@ -48,6 +50,19 @@ def cookie_is_secure(connection: HTTPConnection, settings: Settings) -> bool:
     return settings.session_cookie_secure == "true"
 
 
+def session_salt(password_hash: SecretStr | None) -> str:
+    """Return the signing salt of the session cookie, bound to the configured password hash.
+
+    A new ``APP_PASSWORD_HASH`` changes the salt, so every session signed before is rejected.
+    The salt holds a SHA-256 digest of the hash, never the hash itself, and stays on the
+    server. Without a password hash (``AUTH_MODE=proxy``) it is the plain :data:`SESSION_SALT`.
+    """
+    if password_hash is None:
+        return SESSION_SALT
+    digest = hashlib.sha256(password_hash.get_secret_value().encode()).hexdigest()
+    return f"{SESSION_SALT}.{digest}"
+
+
 def new_session(subject: str | None) -> SessionData:
     """Create a session with a fresh CSRF token, for ``subject`` or anonymous."""
     return SessionData(
@@ -74,6 +89,9 @@ class SessionManager:
     login form cookie carrying the CSRF token of the login form. The login page never touches
     the session cookie, so opening it cannot sign out a user whose cookie was not sent (as
     with ``SameSite=Strict`` on a link from another site).
+
+    Only the session cookie is bound to the password hash: the login form cookie carries no
+    identity, just the CSRF token of the login form, and expires within an hour.
     """
 
     def __init__(self, settings: Settings) -> None:
@@ -81,7 +99,10 @@ class SessionManager:
         self._secret = settings.app_secret_key.get_secret_value()
         self._path = settings.base_path or "/"
         self._session = _CookieSpec(
-            SESSION_COOKIE, SESSION_SALT, int(settings.session_max_age.total_seconds()), "session"
+            SESSION_COOKIE,
+            session_salt(settings.app_password_hash),
+            int(settings.session_max_age.total_seconds()),
+            "session",
         )
         self._login_form = _CookieSpec(
             LOGIN_FORM_COOKIE,
