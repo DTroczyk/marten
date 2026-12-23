@@ -1,9 +1,10 @@
 """Cron expressions described in words for the active language, e.g. "every day at 01:00".
 
-Only common forms are described: every minute or every N minutes, every hour at a minute,
-every day, on weekdays, on chosen days of the week and on a day of the month at a time.
-Anything else (ranges of hours, steps other than minutes, several values, ...) gets no
-description and the UI shows the expression alone. Times are formatted with Babel.
+Only common forms are described: every minute or every N minutes (N dividing 60), every
+hour at a minute, every day, on weekdays, on chosen days of the week and on a day of the
+month from 1 to 28 at a time. Anything else (ranges of hours, steps other than minutes,
+several values, ...) gets no description and the UI shows the expression alone. Times are
+formatted with Babel.
 """
 
 from datetime import time
@@ -26,7 +27,7 @@ _WEEKDAYS = frozenset(range(1, 6))
 
 def _number(text: str, low: int, high: int) -> int | None:
     """``text`` as a whole number from ``low`` to ``high``, else ``None``."""
-    if not text.isdigit():
+    if not (text.isascii() and text.isdigit()):
         return None
     value = int(text)
     return value if low <= value <= high else None
@@ -97,7 +98,8 @@ def describe_cron(expression: str, localization: Localization) -> str | None:
             "days": names,
             "time": at,
         }
-    day = _number(day_field, 1, 31)
+    # Days 29 to 31 are skipped in shorter months, so "every month" would not be true.
+    day = _number(day_field, 1, 28)
     if day is None or week_field != "*":
         return None
     return localization.gettext("every month on day %(day)s at %(time)s") % {
@@ -112,7 +114,8 @@ def _describe_minutes(minute_field: str, localization: Localization) -> str | No
         return localization.gettext("every minute")
     if minute_field.startswith("*/"):
         step = _number(minute_field[2:], 1, 59)
-        if step is None:
+        # Steps restart at every hour: */45 runs at :00 and :45, not every 45 minutes.
+        if step is None or 60 % step:
             return None
         if step == 1:
             return localization.gettext("every minute")
