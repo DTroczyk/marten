@@ -45,6 +45,8 @@ RETRYABLE_STATUSES = frozenset(
 )
 """4xx answers that a configuration change or waiting can fix, so the batch is retried."""
 
+INVALID_REDIRECT = "Seq answered a redirect to an invalid URL; check SEQ_URL"
+
 
 def _clean(value: str) -> str:
     """Make ``value`` encodable as UTF-8 and cut it to :data:`MAX_STRING_LENGTH` characters.
@@ -98,6 +100,50 @@ def request_bodies(batch: Sequence[Event], max_bytes: int = MAX_REQUEST_BYTES) -
         yield bytes(body)
 
 
+def _redirect_origin(response: httpx.Response) -> str | None:
+    """Scheme, host and port of the redirect's ``Location``, without credentials or path.
+
+    A relative ``Location`` is resolved against the request URL.
+    """
+    location = response.headers.get("Location")
+    if not location:
+        return None
+    try:
+        target = response.request.url.join(location)
+    except (httpx.InvalidURL, UnicodeError):
+        return None
+    # The raw ASCII host (punycode for IDNs): decoding an IDN can fail or show look-alikes.
+    host = target.raw_host.decode("ascii", "replace")
+    if not host:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    port = f":{target.port}" if target.port is not None else ""
+    return f"{target.scheme}://{host}{port}"
+
+
+def _is_invalid_location(exc: httpx.TransportError) -> bool:
+    """Whether httpx raised ``exc`` for an unparsable redirect ``Location``, not the network.
+
+    httpx re-raises the :class:`httpx.InvalidURL` of a bad ``Location`` as a
+    :class:`httpx.RemoteProtocolError` (``from None``, which keeps it as the context).
+    """
+    return isinstance(exc, httpx.RemoteProtocolError) and isinstance(
+        exc.__context__, httpx.InvalidURL
+    )
+
+
+def _unavailable_message(response: httpx.Response) -> str:
+    """The app log reason for a retried answer; for a redirect, where it points."""
+    message = f"Seq answered HTTP {response.status_code}"
+    if not httpx.codes.MULTIPLE_CHOICES <= response.status_code < httpx.codes.BAD_REQUEST:
+        return message
+    origin = _redirect_origin(response)
+    if origin is not None:
+        message += f" redirecting to {origin}"
+    return f"{message}; check SEQ_URL (redirects are not followed)"
+
+
 class SeqSink:
     """Sends event batches to one Seq server."""
 
@@ -115,37 +161,48 @@ class SeqSink:
         if api_key:
             headers[API_KEY_HEADER] = api_key
         self._endpoint = url.rstrip("/") + INGEST_PATH
-        self._client = httpx.AsyncClient(headers=headers, timeout=TIMEOUT, transport=transport)
+        # Redirects are never followed: that would re-post the events, with the API key,
+        # to a scheme or host nobody configured. A redirect is reported as a SEQ_URL problem.
+        self._client = httpx.AsyncClient(
+            headers=headers, timeout=TIMEOUT, transport=transport, follow_redirects=False
+        )
         self._max_request_bytes = max_request_bytes
         self._rejections = ThrottledCounter(REJECTION_REPORT_INTERVAL)
 
     async def send(self, batch: Sequence[Event]) -> None:
         """Post ``batch``, in several requests if it is large.
 
-        Raises :class:`SinkUnavailableError` on network errors, HTTP 401, 403, 404, 429 and
-        5xx so the batch is retried (events of requests already accepted may then be sent
-        twice). Any other rejection drops that request's events and is logged with the
-        status only, at most once per :data:`REJECTION_REPORT_INTERVAL`.
+        Only a 2xx answer counts as delivered. Raises :class:`SinkUnavailableError` on
+        network errors, redirects (3xx), HTTP 401, 403, 404, 429, 5xx and any other status
+        outside 2xx-4xx, so the batch is retried (events of requests already accepted may
+        then be sent twice). Any other 4xx drops that request's events and is logged with
+        the status only, at most once per :data:`REJECTION_REPORT_INTERVAL`.
         """
         for body in request_bodies(batch, self._max_request_bytes):
             await self._post(body)
 
     async def _post(self, body: bytes) -> None:
+        # httpx parses a redirect's Location even when it does not follow it, so a bad
+        # Location surfaces as an exception of post(). The details are left out of the
+        # message: they could hold credentials.
         try:
             response = await self._client.post(self._endpoint, content=body)
         except httpx.TransportError as exc:
-            msg = f"cannot reach Seq ({type(exc).__name__})"
-            raise SinkUnavailableError(msg) from exc
+            msg = INVALID_REDIRECT if _is_invalid_location(exc) else "cannot reach Seq"
+            raise SinkUnavailableError(f"{msg} ({type(exc).__name__})") from exc
+        except (httpx.InvalidURL, UnicodeError) as exc:
+            raise SinkUnavailableError(f"{INVALID_REDIRECT} ({type(exc).__name__})") from exc
         status = response.status_code
-        if status in RETRYABLE_STATUSES or status >= httpx.codes.INTERNAL_SERVER_ERROR:
-            msg = f"Seq answered HTTP {status}"
-            raise SinkUnavailableError(msg)
-        if status >= httpx.codes.BAD_REQUEST:
+        if response.is_success:
+            return
+        if response.is_client_error and status not in RETRYABLE_STATUSES:
             count = self._rejections.add(body.count(b"\n"))
             if count:
                 logger.error(
                     "Seq rejected %d event(s), last with HTTP %d; dropped them", count, status
                 )
+            return
+        raise SinkUnavailableError(_unavailable_message(response))
 
     async def aclose(self) -> None:
         """Close the HTTP client."""
