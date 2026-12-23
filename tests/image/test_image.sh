@@ -39,8 +39,49 @@ check "/data is owned by PUID/PGID" "1234:2345" \
 check "explicit non-root user is kept" "2000:2000" \
     "$(run --user 2000:2000 "$IMAGE" sh -c 'echo "$(id -u):$(id -g)"')"
 
-check "PUID 0 is refused" "refused" \
-    "$(run -e PUID=0 "$IMAGE" true 2>&1 | grep -q 'refusing to run the app as root' && echo refused || echo started)"
+# Prints "refused" when the entrypoint exits non-zero with the message and never runs the command.
+refusal() {
+    message="$1"
+    shift
+    if output="$(run "$@" "$IMAGE" echo command-started 2>&1)"; then
+        echo "started (exit 0): $output"
+    elif echo "$output" | grep -q command-started; then
+        echo "started: $output"
+    elif echo "$output" | grep -qF "$message"; then
+        echo refused
+    else
+        echo "unexpected: $output"
+    fi
+}
+
+ROOT_REFUSED='refusing to run the app as root'
+check "PUID 0 is refused" "refused" "$(refusal "$ROOT_REFUSED" -e PUID=0)"
+check "PUID 00 is refused" "refused" "$(refusal "$ROOT_REFUSED" -e PUID=00)"
+check "PUID 000 and PGID 000 are refused" "refused" "$(refusal "$ROOT_REFUSED" -e PUID=000 -e PGID=000)"
+check "PGID 00 is refused" "refused" "$(refusal "$ROOT_REFUSED" -e PGID=00)"
+check "non-numeric PUID is refused" "refused" "$(refusal 'must be a decimal number' -e PUID=1e3)"
+check "negative PGID is refused" "refused" "$(refusal 'must be a decimal number' -e PGID=-1)"
+check "PUID with a space is refused" "refused" "$(refusal 'must be a decimal number' -e 'PUID= 1000')"
+check "PGID with a newline is refused" "refused" "$(refusal 'must be a decimal number' -e "PGID=1000
+")"
+check "PUID with non-ASCII digits is refused" "refused" "$(refusal 'must be a decimal number' -e 'PUID=١٠٠٠')"
+check "explicit user with the root group is refused" "refused" \
+    "$(refusal 'refusing to run the app with the root group' --user 1000:0)"
+check "PUID above the uid range is refused" "refused" "$(refusal 'out of range' -e PUID=4294967295)"
+check "PUID that would wrap to 0 is refused" "refused" \
+    "$(refusal 'out of range' -e PUID=18446744073709551616)"
+
+check "PUID/PGID with leading zeros are normalised" "1000:1234" \
+    "$(run -e PUID=01000 -e PGID=0001234 "$IMAGE" sh -c 'echo "$(id -u):$(id -g)"')"
+
+# uid 33 is www-data in the base image; its supplementary groups must not be inherited.
+check "the app has PGID as its only group" "33:2345:2345" \
+    "$(run -e PUID=33 -e PGID=2345 "$IMAGE" sh -c 'echo "$(id -u):$(id -g):$(id -G)"')"
+
+# /data already matches the normalised ids, so the entrypoint must not chown it again.
+check "leading zeros do not trigger a chown of /data" "4321" \
+    "$(run --entrypoint sh "$IMAGE" -c \
+        'touch /data/marker && chown 4321 /data/marker && PUID=01000 PGID=01000 docker-entrypoint stat -c %u /data/marker')"
 
 check "hash-password needs no settings" '$argon2id' \
     "$(echo 'image-test' | run -i "$IMAGE" python -m marten hash-password --stdin | cut -c1-9)"
