@@ -1,6 +1,6 @@
 """Tests for masking secret values."""
 
-from marten.masking import MASK, Masker, escape_braces
+from marten.masking import MASK, Masker, SecretsInUse, escape_braces
 
 
 def test_every_occurrence_is_masked() -> None:
@@ -49,3 +49,23 @@ def test_secrets_with_braces_are_masked_in_escaped_templates() -> None:
     masker = Masker(["s3cr{et}KEY"])
     assert masker.mask("raw s3cr{et}KEY") == f"raw {MASK}"
     assert masker.mask(f"template {escape_braces('s3cr{et}KEY')}") == f"template {MASK}"
+
+
+def test_secrets_in_use_mask_fixed_and_held_values_until_released() -> None:
+    in_use = SecretsInUse(["fixed-value"])
+    assert in_use.masker().mask("fixed-value held-value") == f"{MASK} held-value"
+    hold = in_use.hold(["held-value", "abc"])
+    assert in_use.masker().mask("fixed-value held-value abc") == f"{MASK} {MASK} abc"
+    hold.release()
+    hold.release()  # a second release does nothing
+    assert in_use.masker().mask("fixed-value held-value") == f"{MASK} held-value"
+
+
+def test_a_value_held_twice_stays_until_both_are_released() -> None:
+    in_use = SecretsInUse()
+    assert not in_use.masker()
+    first, second = in_use.hold(["shared-value"]), in_use.hold(["shared-value"])
+    first.release()
+    assert in_use.masker().mask("shared-value") == MASK
+    second.release()
+    assert not in_use.masker()

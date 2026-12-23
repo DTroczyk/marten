@@ -42,7 +42,7 @@ from marten.logs.retention import apply_retention
 from marten.logs.writer import RunLogWriter
 from marten.manifest import ManifestRegistry, ScriptEntry, ScriptManifest
 from marten.manifest.model import LOCAL_TARGET
-from marten.masking import MIN_SECRET_LENGTH, Masker
+from marten.masking import MIN_SECRET_LENGTH, Masker, SecretHold, SecretsInUse
 from marten.runner.environment import RunContext, build_environment, check_secret_names
 from marten.runner.errors import (
     RunStartError,
@@ -85,6 +85,8 @@ class _PreparedRun:
     params: dict[str, ParamValue]
     secrets: dict[str, str]
     masker: Masker
+    secrets_hold: SecretHold
+    """Keeps the secret values in the secrets in use until released."""
 
 
 @dataclass(eq=False)
@@ -100,6 +102,8 @@ class _ActiveRun:
     log: RunLogWriter
     ended: asyncio.Future[None]
     """Done once the run has ended; the script's next queued run waits for it."""
+    secrets_hold: SecretHold
+    """Released once the run has ended."""
     task: asyncio.Task[None] | None = None
 
 
@@ -110,6 +114,10 @@ class RunService:
     terminates running processes and marks their runs ``interrupted``. ``executors`` maps
     a ``run.target`` to the executor that runs it; by default ``local`` and every configured
     host (:func:`default_executors`).
+
+    The secret values of every run are added to ``secrets_in_use`` from when they are
+    fetched until the run has ended, so the app log and ``AppError`` events are masked with
+    them while an error may quote them.
     """
 
     def __init__(
@@ -122,6 +130,7 @@ class RunService:
         secrets: SecretProvider,
         inherited_environment: Mapping[str, str],
         executors: Mapping[str, Executor] | None = None,
+        secrets_in_use: SecretsInUse | None = None,
     ) -> None:
         self._settings = settings
         self._sessionmaker = sessionmaker
@@ -136,6 +145,7 @@ class RunService:
         # Per script with an unfinished run: done when the script's latest run has ended.
         self._last_run_ended: dict[str, asyncio.Future[None]] = {}
         self._closing = False
+        self._secrets_in_use = secrets_in_use if secrets_in_use is not None else SecretsInUse()
 
     async def start(self) -> None:
         """Mark runs left ``running`` or ``queued`` by a previous app process ``interrupted``."""
@@ -176,6 +186,7 @@ class RunService:
         await asyncio.gather(*tasks, return_exceptions=True)
         # A task cancelled before its first step never reaches its own cleanup.
         for run in active:
+            run.secrets_hold.release()
             await run.log.close()
             run.broker.close()
             self._runs.pop(run.run_id, None)
@@ -256,13 +267,29 @@ class RunService:
         """
         self._refuse_if_closing()
         prepared = await self._prepare(script_id, params)
+        try:
+            return await self._start_prepared(script_id, trigger, prepared)
+        except BaseException:
+            prepared.secrets_hold.release()
+            raise
+
+    async def _start_prepared(
+        self, script_id: str, trigger: RunTrigger, prepared: _PreparedRun
+    ) -> int:
+        """Skip, or record and execute, a checked run request (see :meth:`start_run`).
+
+        The run's task takes over ``prepared.secrets_hold``; a skipped run releases it.
+        """
         # aclose() may have run while the request was checked.
         self._refuse_if_closing()
         # Nothing awaits between this check and the reservation below, so two requests
         # cannot both find the script idle.
         previous = self._last_run_ended.get(script_id)
         if previous is not None and prepared.manifest.concurrency == "skip":
-            return await self._skip(script_id, trigger, prepared)
+            try:
+                return await self._skip(script_id, trigger, prepared)
+            finally:
+                prepared.secrets_hold.release()
         ended: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._last_run_ended[script_id] = ended
         try:
@@ -279,6 +306,7 @@ class RunService:
             broker=OutputBroker(),
             log=RunLogWriter(log_path(self._settings.data_dir, script_id, run.id)),
             ended=ended,
+            secrets_hold=prepared.secrets_hold,
         )
         self._runs[run.id] = active
         if previous is None:
@@ -371,22 +399,29 @@ class RunService:
         executor = self.executor_for(manifest.run.target)
         resolved = resolve_params(manifest, params)
         check_secret_names(manifest.secrets)
-        secrets, masker = await self._fetch_secrets(manifest)
-        return _PreparedRun(entry, manifest, executor, resolved, secrets, masker)
+        secrets, masker, hold = await self._fetch_secrets(manifest)
+        return _PreparedRun(entry, manifest, executor, resolved, secrets, masker, hold)
 
-    async def _fetch_secrets(self, manifest: ScriptManifest) -> tuple[dict[str, str], Masker]:
-        """Fetch the script's secrets and a masker for them; raises :class:`RunStartError`."""
+    async def _fetch_secrets(
+        self, manifest: ScriptManifest
+    ) -> tuple[dict[str, str], Masker, SecretHold]:
+        """Fetch the script's secrets, a masker for them and their hold in the secrets in use;
+        raises :class:`RunStartError`.
+
+        The caller owns the hold and releases it once the run has ended or is not started.
+        """
         secrets = await self._secrets.get(manifest.secrets)
         unmaskable = [n for n in manifest.secrets if 0 < len(secrets[n]) < MIN_SECRET_LENGTH]
         if unmaskable:
             raise UnmaskableSecretsError(unmaskable, MIN_SECRET_LENGTH)
-        return secrets, Masker(secrets.values())
+        return secrets, Masker(secrets.values()), self._secrets_in_use.hold(secrets.values())
 
     async def _refetch_secrets(self, active: _ActiveRun, prepared: _PreparedRun) -> _PreparedRun:
         """Fetch the secrets of a run that waited again, so edits made meanwhile apply."""
-        secrets, masker = await self._fetch_secrets(prepared.manifest)
-        active.masker = masker
-        return replace(prepared, secrets=secrets, masker=masker)
+        secrets, masker, hold = await self._fetch_secrets(prepared.manifest)
+        active.secrets_hold.release()
+        active.masker, active.secrets_hold = masker, hold
+        return replace(prepared, secrets=secrets, masker=masker, secrets_hold=hold)
 
     async def _execute(
         self, active: _ActiveRun, prepared: _PreparedRun, previous: asyncio.Future[None] | None
@@ -418,11 +453,14 @@ class RunService:
             else:
                 await self._record_end(active, result, round((loop.time() - started) * 1000))
         finally:
-            # The log is complete before readers learn that the run has ended.
-            await active.log.close()
-            active.broker.close()
-            self._runs.pop(active.run_id, None)
-            self._release(active.script_id, active.ended)
+            try:
+                # The log is complete before readers learn that the run has ended.
+                await active.log.close()
+                active.broker.close()
+                self._runs.pop(active.run_id, None)
+                self._release(active.script_id, active.ended)
+            finally:
+                active.secrets_hold.release()
         await self._apply_retention(active.script_id, prepared.manifest)
 
     async def _run(

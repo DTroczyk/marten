@@ -1,6 +1,7 @@
 """Tests for the run service: recording runs, events, masking, concurrency, startup and shutdown."""
 
 import asyncio
+import io
 import logging
 import os
 import re
@@ -18,17 +19,18 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from marten import main
-from marten.config import Settings, load_settings
+from marten.config import Settings, load_settings, secret_setting_values
 from marten.db.engine import create_engine, create_sessionmaker, database_url
 from marten.db.migrate import upgrade_database
 from marten.db.models import Run, RunStatus, RunTrigger
+from marten.events.app_errors import AppErrorHandler
 from marten.events.model import Event, EventLevel, EventType
 from marten.logs.live import follow_log
 from marten.logs.paths import log_path, run_folder
 from marten.logs.retention import apply_retention
 from marten.main import create_app
 from marten.manifest import ManifestRegistry
-from marten.masking import MASK
+from marten.masking import MASK, SecretsInUse
 from marten.runner import service as service_module
 from marten.runner.errors import RunStartError
 from marten.runner.executor import ExecutionRequest, ExecutionResult, Executor, LineCallback
@@ -359,7 +361,9 @@ class FailingExecutor:
         raise self.error
 
 
-def with_executor(harness: Harness, executor: Executor) -> RunService:
+def with_executor(
+    harness: Harness, executor: Executor, secrets_in_use: SecretsInUse | None = None
+) -> RunService:
     return RunService(
         settings=harness.settings,
         sessionmaker=harness.sessionmaker,
@@ -368,6 +372,7 @@ def with_executor(harness: Harness, executor: Executor) -> RunService:
         secrets=SecretsEnvProvider(harness.settings.config_dir / "secrets.env"),
         inherited_environment={},
         executors={"local": executor},
+        secrets_in_use=secrets_in_use,
     )
 
 
@@ -459,6 +464,23 @@ async def test_app_lifespan_provides_the_run_service_and_scheduler_and_protects_
         assert isinstance(app.state.runs, RunService)
         assert isinstance(app.state.scheduler, Scheduler)
     assert calls == ["undumpable"]
+
+
+async def test_app_lifespan_masks_the_app_log(settings: Settings) -> None:
+    key = secret_setting_values(settings)["APP_SECRET_KEY"]
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    root = logging.getLogger()
+    root.addHandler(handler)
+    try:
+        app = create_app(settings)
+        async with app.router.lifespan_context(app):
+            logging.getLogger("marten.test").warning("the key is %s", key)
+        assert handler.filters == []
+    finally:
+        root.removeHandler(handler)
+    assert f"the key is {MASK}\n" in stream.getvalue()
+    assert key not in stream.getvalue()
 
 
 class BlockingSecrets:
@@ -1132,3 +1154,109 @@ async def test_queued_run_that_cannot_be_started_fails_without_run_started(
     assert second not in gated.started
     assert run_events(harness, second) == [EventType.RUN_OUTPUT, EventType.RUN_FAILED]
     assert harness.lines()[-1] == INTERNAL_ERROR_LINE
+
+
+# --- secrets in use: AppError and app log masking ------------------------------------------
+
+
+def holds(secrets_in_use: SecretsInUse, value: str) -> bool:
+    """Whether ``value`` is currently masked as a secret in use."""
+    return secrets_in_use.masker().mask(value) != value
+
+
+async def test_app_errors_of_a_run_mask_its_secrets(harness: Harness) -> None:
+    (harness.settings.config_dir / "secrets.env").write_text(f"TOKEN={SECRET}\n")
+    harness.add_script("leaky", "true\n", secrets=["TOKEN"])
+    await harness.registry.reload()
+    in_use = SecretsInUse()
+    failing = FailingExecutor(RuntimeError(f"bad token {SECRET}"))
+    harness.service = with_executor(harness, failing, in_use)
+    errors = RecordingDispatcher()
+    handler = AppErrorHandler(errors, in_use)
+    app_logger = logging.getLogger("marten")
+    app_logger.addHandler(handler)
+    try:
+        run = await harness.run("leaky")
+    finally:
+        app_logger.removeHandler(handler)
+    assert run.status is RunStatus.FAILED
+    [error] = errors.events
+    assert error.type is EventType.APP_ERROR
+    assert error.exception is not None
+    assert error.exception.endswith(f"RuntimeError: bad token {MASK}")
+    assert SECRET not in repr(error)
+    assert not holds(in_use, SECRET)
+
+
+async def test_secrets_are_held_while_their_runs_are_active(harness: Harness) -> None:
+    one, two, rotated = "first-script-secret", "second-script-secret", "rotated-script-secret"
+    secrets_file = harness.settings.config_dir / "secrets.env"
+    secrets_file.write_text(f"ONE={one}\nTWO={two}\n")
+    harness.add_script("one", "true\n", secrets=["ONE"], concurrency="queue")
+    harness.add_script("two", "true\n", secrets=["TWO"])
+    await harness.registry.reload()
+    gated = GatedExecutor()
+    in_use = SecretsInUse()
+    harness.service = with_executor(harness, gated, in_use)
+    first = await harness.service.start_run("one", RunTrigger.MANUAL, {})
+    other = await harness.service.start_run("two", RunTrigger.MANUAL, {})
+    queued = await harness.service.start_run("one", RunTrigger.MANUAL, {})
+    await gated.wait_started(first)
+    await gated.wait_started(other)
+    assert holds(in_use, one)
+    assert holds(in_use, two)
+
+    await finish(harness, gated, other)
+    assert holds(in_use, one)
+    assert not holds(in_use, two)
+
+    # The queued run reads its secrets again when it starts and holds only the new value.
+    secrets_file.write_text(f"ONE={rotated}\n")
+    await finish(harness, gated, first)
+    await gated.wait_started(queued)
+    assert holds(in_use, rotated)
+    assert not holds(in_use, one)
+
+    await finish(harness, gated, queued)
+    assert not in_use.masker()
+
+
+async def test_skipped_and_interrupted_runs_release_their_secrets(harness: Harness) -> None:
+    (harness.settings.config_dir / "secrets.env").write_text(f"TOKEN={SECRET}\n")
+    harness.add_script("solo", "true\n", secrets=["TOKEN"])
+    harness.add_script("line", "true\n", secrets=["TOKEN"], concurrency="queue")
+    await harness.registry.reload()
+    gated = GatedExecutor()
+    in_use = SecretsInUse()
+    harness.service = with_executor(harness, gated, in_use)
+    solo = await harness.service.start_run("solo", RunTrigger.MANUAL, {})
+    await gated.wait_started(solo)
+    skipped = await harness.service.start_run("solo", RunTrigger.MANUAL, {})
+    assert (await harness.row(skipped)).status is RunStatus.SKIPPED
+    await finish(harness, gated, solo)
+    assert not in_use.masker()  # the skipped run did not keep the value
+
+    running = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    await gated.wait_started(running)
+    await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    assert holds(in_use, SECRET)
+    await asyncio.wait_for(harness.service.aclose(), 5)
+    assert not in_use.masker()
+
+
+async def test_failed_start_releases_the_secrets(harness: Harness) -> None:
+    (harness.settings.config_dir / "secrets.env").write_text(f"TOKEN={SECRET}\n")
+    harness.add_script("solo", "true\n", secrets=["TOKEN"])
+    await harness.registry.reload()
+    in_use = SecretsInUse()
+    harness.service = with_executor(harness, GatedExecutor(), in_use)
+
+    async def broken(*args: object, **kwargs: object) -> Run:
+        raise OSError("database is gone")
+
+    with (
+        patch.object(harness.service, "_record", broken),
+        pytest.raises(OSError, match="database is gone"),
+    ):
+        await harness.service.start_run("solo", RunTrigger.MANUAL, {})
+    assert not in_use.masker()

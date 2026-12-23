@@ -11,12 +11,19 @@ from marten import __version__
 from marten.auth.authenticator import create_authenticator
 from marten.auth.ratelimit import LoginGate
 from marten.auth.sessions import SessionManager
-from marten.config import Settings, inherited_script_environment, load_settings
+from marten.config import (
+    Settings,
+    inherited_script_environment,
+    load_settings,
+    secret_setting_values,
+)
 from marten.db.engine import create_engine, create_sessionmaker, database_url
 from marten.db.migrate import upgrade_database
 from marten.events.lifecycle import running_events
 from marten.hardening import make_process_undumpable
+from marten.logging_setup import masked_app_log
 from marten.manifest import ManifestRegistry
+from marten.masking import SecretsInUse
 from marten.runner.hosts import hosts_from_settings
 from marten.runner.secrets import SECRETS_FILE, SecretsEnvProvider
 from marten.runner.service import RunService
@@ -54,37 +61,44 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     engine = create_engine(database_url(settings.data_dir))
     app.state.db_engine = engine
     app.state.db_sessionmaker = create_sessionmaker(engine)
-    try:
-        async with running_events(settings) as events, manifest_registry(app) as registry:
-            app.state.events = events
-            runs = RunService(
-                settings=settings,
-                sessionmaker=app.state.db_sessionmaker,
-                registry=registry,
-                events=events,
-                secrets=SecretsEnvProvider(settings.config_dir / SECRETS_FILE),
-                inherited_environment=inherited_script_environment(),
-            )
-            await runs.start()
-            app.state.runs = runs
-            try:
-                scheduler = Scheduler(
+    # The app log and AppError events are masked with these and the secrets of active runs.
+    secrets_in_use = SecretsInUse(secret_setting_values(settings).values())
+    with masked_app_log(secrets_in_use):
+        try:
+            async with (
+                running_events(settings, secrets_in_use) as events,
+                manifest_registry(app) as registry,
+            ):
+                app.state.events = events
+                runs = RunService(
+                    settings=settings,
                     sessionmaker=app.state.db_sessionmaker,
                     registry=registry,
-                    runs=runs,
-                    timezone=settings.timezone,
+                    events=events,
+                    secrets=SecretsEnvProvider(settings.config_dir / SECRETS_FILE),
+                    inherited_environment=inherited_script_environment(),
+                    secrets_in_use=secrets_in_use,
                 )
-                await scheduler.start()
-                app.state.scheduler = scheduler
+                await runs.start()
+                app.state.runs = runs
                 try:
-                    yield
+                    scheduler = Scheduler(
+                        sessionmaker=app.state.db_sessionmaker,
+                        registry=registry,
+                        runs=runs,
+                        timezone=settings.timezone,
+                    )
+                    await scheduler.start()
+                    app.state.scheduler = scheduler
+                    try:
+                        yield
+                    finally:
+                        # No scheduled run may start while the run service shuts down.
+                        await scheduler.stop()
                 finally:
-                    # No scheduled run may start while the run service shuts down.
-                    await scheduler.stop()
-            finally:
-                await runs.aclose()
-    finally:
-        await engine.dispose()
+                    await runs.aclose()
+        finally:
+            await engine.dispose()
 
 
 def begin_shutdown(app: FastAPI) -> None:
