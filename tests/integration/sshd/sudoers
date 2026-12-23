@@ -1,0 +1,2 @@
+# The test users may run these as root: sudo passes SIGTERM on to sleep, ignore-term ignores it.
+runner,posix ALL=(root) NOPASSWD: /usr/bin/sleep, /usr/local/bin/ignore-term

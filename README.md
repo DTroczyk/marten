@@ -127,7 +127,7 @@ The database is migrated automatically at startup. Back up `./data` before upgra
 
 ### Stopping and restarting
 
-When the container stops (`docker compose stop`, `down`, `up -d` with a new image, or a host reboot), Marten closes open live-log views, marks active and queued runs `interrupted` and ends their scripts: SIGTERM to the run's process group, then SIGKILL 3 seconds later. A local run is usually stopped within a few seconds. Stopping a host run sends `kill` over SSH, which can take longer when the host is slow or unreachable (up to about 45 seconds in the worst case), so the example `compose.yaml` sets `stop_grace_period: 1m`; with `docker run`, pass `--stop-timeout 60`. With Docker's default of 10 seconds a slow stop is cut short by SIGKILL, and a host script may keep running on the host.
+When the container stops (`docker compose stop`, `down`, `up -d` with a new image, or a host reboot), Marten closes open live-log views, marks active and queued runs `interrupted` and ends their scripts: SIGTERM to the run's process group, then SIGKILL 3 seconds later. A local run is usually stopped within a few seconds. Stopping a host run sends `kill` over SSH, which can take longer when the host is slow or unreachable (up to about 50 seconds in the worst case), so the example `compose.yaml` sets `stop_grace_period: 1m`; with `docker run`, pass `--stop-timeout 60`. With Docker's default of 10 seconds a slow stop is cut short by SIGKILL, and a host script may keep running on the host. A host command run as root through `sudo` that does not end on SIGTERM keeps running on the host (see [host-ssh-setup.md](docs/host-ssh-setup.md#stopping-a-host-run-and-losing-the-session)).
 
 ## Images
 

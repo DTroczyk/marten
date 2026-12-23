@@ -5,9 +5,14 @@ login shell does with it, to prove the values arrive unchanged.
 """
 
 import asyncio
+import logging
 import os
+import shlex
+import signal
 import socket
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import asyncssh
 import pytest
@@ -20,6 +25,7 @@ from marten.runner.ssh import (
     GROUP_MARKER,
     SshExecutor,
     _GroupMarker,
+    build_group_check,
     build_remote_command,
     recorded_exit_code,
     remote_environment,
@@ -284,3 +290,138 @@ async def test_job_control_in_the_login_shell_keeps_status_and_group(tmp_path: P
     assert exit_code == 3
     assert lines[0].startswith(MARKER)
     assert without_marker(lines) == [lines[0].removeprefix(f"{MARKER} ")]
+
+
+async def ended_group() -> int:
+    """The id of a process group that existed and has ended."""
+    process = await asyncio.create_subprocess_exec("true", start_new_session=True)
+    await process.wait()
+    return process.pid
+
+
+@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/bash"])
+async def test_group_check_passes_once_the_group_has_ended(tmp_path: Path, shell: str) -> None:
+    exit_code, lines = await run_locally(build_group_check(await ended_group()), tmp_path, shell)
+    assert (exit_code, lines) == (0, [])
+
+
+@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/bash"])
+async def test_group_check_reports_processes_that_stay(tmp_path: Path, shell: str) -> None:
+    process = await asyncio.create_subprocess_exec("sleep", "30", start_new_session=True)
+    try:
+        check = build_group_check(process.pid, attempts=2, interval=0.05)
+        exit_code, lines = await run_locally(check, tmp_path, shell)
+    finally:
+        process.kill()
+        await process.wait()
+    assert (exit_code, lines) == (1, ["processes are still running after SIGKILL"])
+
+
+ZSH_KILL = 'kill() { echo "zsh:kill:1: kill $4 failed: $MESSAGE" >&2; return 1; }; '
+"""A bash function failing like zsh's ``kill`` builtin, which writes errno text in lower case."""
+
+
+@pytest.mark.parametrize(
+    ("message", "exit_code"), [("no such process", 0), ("operation not permitted", 1)]
+)
+async def test_group_check_understands_zsh_messages(
+    tmp_path: Path, message: str, exit_code: int
+) -> None:
+    check = f"MESSAGE={shlex.quote(message)}; {ZSH_KILL}{build_group_check(123)}"
+    result, lines = await run_locally(check, tmp_path, "/bin/bash")
+    expected = [] if exit_code == 0 else [f"zsh:kill:1: kill -123 failed: {message}"]
+    assert (result, lines) == (exit_code, expected)
+
+
+@pytest.mark.parametrize("pgid", [-5, 0, 1])
+def test_group_check_refuses_groups_that_mean_more_than_one_run(pgid: int) -> None:
+    with pytest.raises(ValueError, match="process group"):
+        build_group_check(pgid)
+
+
+class FakeConnection:
+    """Answers every remote command with ``result``, or raises ``error``."""
+
+    def __init__(
+        self, *, exit_status: int = 0, stdout: str = "", stderr: str = "", error: bool = False
+    ) -> None:
+        self.result = SimpleNamespace(exit_status=exit_status, stdout=stdout, stderr=stderr)
+        self.error = error
+        self.commands: list[str] = []
+
+    async def run(self, command: str, **_: object) -> SimpleNamespace:
+        self.commands.append(command)
+        if self.error:
+            raise asyncssh.ChannelOpenError(asyncssh.OPEN_CONNECT_FAILED, "closed")
+        return self.result
+
+    def connection(self) -> asyncssh.SSHClientConnection:
+        return cast(asyncssh.SSHClientConnection, self)
+
+
+async def check_group(
+    tmp_path: Path, connection: FakeConnection, failure: str | None
+) -> list[tuple[Stream, str]]:
+    lines: list[tuple[Stream, str]] = []
+
+    async def collect(stream: Stream, text: str) -> None:
+        lines.append((stream, text))
+
+    executor = SshExecutor(make_host(tmp_path))
+    await executor._check_group(connection.connection(), 123, failure, collect)
+    return lines
+
+
+async def test_group_that_has_ended_is_not_reported(tmp_path: Path) -> None:
+    connection = FakeConnection(exit_status=0)
+    assert await check_group(tmp_path, connection, "Operation not permitted") == []
+    [command] = connection.commands
+    assert "kill -s 0 -- -123" in command
+
+
+async def test_group_still_running_is_reported(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    connection = FakeConnection(exit_status=1, stdout="sh: 1: kill: Operation not permitted\n")
+    with caplog.at_level(logging.WARNING, logger="marten.runner.ssh"):
+        lines = await check_group(tmp_path, connection, None)
+    assert lines == [
+        (
+            "stderr",
+            "marten: the command may still be running on host 'host' (127.0.0.1:22): could "
+            "not stop process group 123 (sh: 1: kill: Operation not permitted)",
+        )
+    ]
+    assert "may still be running" in caplog.text
+
+
+async def test_failed_kill_is_reported_when_the_check_cannot_run(tmp_path: Path) -> None:
+    connection = FakeConnection(error=True)
+    [(stream, text)] = await check_group(tmp_path, connection, "Operation not permitted")
+    assert stream == "stderr"
+    assert text.endswith("could not stop process group 123 (Operation not permitted)")
+    assert await check_group(tmp_path, connection, None) == []
+
+
+@pytest.mark.parametrize(
+    ("connection", "failure"),
+    [
+        (FakeConnection(exit_status=0), None),
+        (FakeConnection(exit_status=1, stderr="bash: kill: (-123) - No such process"), None),
+        (
+            FakeConnection(exit_status=1, stderr="zsh:kill:1: kill -123 failed: no such process"),
+            None,
+        ),
+        (
+            FakeConnection(exit_status=1, stderr="sh: 1: kill: Operation not permitted\n"),
+            "sh: 1: kill: Operation not permitted",
+        ),
+        (FakeConnection(exit_status=2), "kill exited with status 2"),
+        (FakeConnection(error=True), None),
+    ],
+)
+async def test_signal_reports_why_kill_failed(
+    tmp_path: Path, connection: FakeConnection, failure: str | None
+) -> None:
+    executor = SshExecutor(make_host(tmp_path))
+    assert await executor._signal(connection.connection(), 123, signal.SIGTERM) == failure

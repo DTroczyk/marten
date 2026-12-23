@@ -12,7 +12,8 @@ the host). The new session reports its group id on stdout (a marker line the exe
 removes), and the wrapper kills what is left of the group when the command exits, so
 background processes end with the run like local ones. On timeout or shutdown the executor
 signals the group over a second channel of the same connection: SIGTERM, then SIGKILL
-after the grace period.
+after the grace period. It then checks that the group has ended: processes the SSH user
+may not signal (a command run through ``sudo``) survive, and the run log says so.
 
 Failing to connect (refused, unknown host key, rejected key) is a
 :class:`~marten.runner.errors.RunStartError`, recorded like a local start failure. Losing
@@ -50,6 +51,16 @@ KEEPALIVE_INTERVAL = 30.0
 
 SIGNAL_TIMEOUT = 10.0
 """Seconds to wait for the ``kill`` command that signals the remote process group."""
+
+GROUP_CHECK_ATTEMPTS = 10
+GROUP_CHECK_INTERVAL = 0.2
+"""How often and how long the host looks for processes left in a stopped run's group."""
+
+GROUP_CHECK_TIMEOUT = 5.0
+"""Seconds to wait for that check, connection included, before giving up on it."""
+
+MAX_REASON_LENGTH = 200
+"""Longest message from the host quoted in the warning about a group that is still running."""
 
 SSH_ERROR_EXIT_CODE = 255
 """Exit code recorded when the connection is lost during a run (as ``ssh`` reports it)."""
@@ -126,6 +137,44 @@ def build_remote_command(command: str, environment: Mapping[str, str], marker: s
         'kill -s KILL -- "-$pid" 2>/dev/null; '
         'exit "$status"'
     )
+
+
+def build_group_check(
+    pgid: int, attempts: int = GROUP_CHECK_ATTEMPTS, interval: float = GROUP_CHECK_INTERVAL
+) -> str:
+    """The command that checks on the host whether process group ``pgid`` has ended.
+
+    It exits 0 once ``kill -s 0`` finds no process in the group. Otherwise it exits 1 and
+    prints why: at once if the group holds only processes the SSH user may not signal
+    (e.g. started through ``sudo``), else after ``attempts`` tries ``interval`` seconds
+    apart (processes that SIGKILL has not ended yet). ``LC_ALL=C`` keeps the shell's error
+    message comparable; zsh writes it in lower case. ``--`` is needed by dash, which takes
+    a negative pid for an option without it. busybox ash refuses ``--``, but it is not a
+    supported login shell (``sh``, ``bash``, ``dash``, ``zsh``), and its ``setsid`` has no
+    ``-w``.
+    """
+    if pgid <= 1:
+        msg = "the process group must be a positive number other than 1"
+        raise ValueError(msg)
+    return (
+        "LC_ALL=C; export LC_ALL; i=0; "
+        f"while [ $i -lt {int(attempts)} ]; do "
+        f"if ! out=$(kill -s 0 -- -{int(pgid)} 2>&1); then "
+        'case $out in *[Nn]"o such process"*) exit 0;; esac; '
+        'printf "%s\\n" "$out"; exit 1; '
+        "fi; "
+        f"i=$((i + 1)); sleep {float(interval)}; "
+        "done; "
+        "echo 'processes are still running after SIGKILL'; exit 1"
+    )
+
+
+def _last_line(output: object) -> str:
+    """The last non-empty line of a remote command's text output, or ``""``."""
+    if not isinstance(output, str):
+        return ""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    return lines[-1] if lines else ""
 
 
 def recorded_exit_code(status: int) -> int:
@@ -415,6 +464,10 @@ class SshExecutor:
         Returns the exit code to record if the command reports no status: the negative
         number of the last signal sent, or 255 if the group was never reported and only
         the channel was closed (the command may then still be running on the host).
+
+        Afterwards the host is asked whether anything is left in the group (see
+        :meth:`_check_group`); processes the SSH user may not signal, such as a command
+        run through ``sudo``, survive the signals and are reported.
         """
         if process.exited.is_set():
             return -signal.SIGTERM
@@ -434,27 +487,83 @@ class SshExecutor:
                 )
             process.close()
             return SSH_ERROR_EXIT_CODE
-        await self._signal(connection, pgid, signal.SIGTERM)
+        failure = await self._signal(connection, pgid, signal.SIGTERM)
         if await self._exits_within(process, grace):
-            return -signal.SIGTERM
-        await self._signal(connection, pgid, signal.SIGKILL)
-        if not await self._exits_within(process, self._drain_timeout):
-            process.close()
-        return -signal.SIGKILL
+            exit_code = -signal.SIGTERM
+        else:
+            failure = await self._signal(connection, pgid, signal.SIGKILL) or failure
+            if not await self._exits_within(process, self._drain_timeout):
+                process.close()
+            exit_code = -signal.SIGKILL
+        await self._check_group(connection, pgid, failure, on_line)
+        return exit_code
 
     async def _signal(
         self, connection: asyncssh.SSHClientConnection, pgid: int, signum: signal.Signals
-    ) -> None:
-        """Send ``signum`` to the remote process group over a new channel."""
+    ) -> str | None:
+        """Send ``signum`` to the remote process group over a new channel.
+
+        Returns the host's error message if ``kill`` failed for another reason than the
+        group having ended already, else ``None``.
+        """
         name = signum.name.removeprefix("SIG")
         try:
-            await asyncio.wait_for(
-                connection.run(f"kill -s {name} -- -{pgid}", stdin=asyncssh.DEVNULL),
+            result = await asyncio.wait_for(
+                connection.run(
+                    f"LC_ALL=C; export LC_ALL; kill -s {name} -- -{pgid}",
+                    stdin=asyncssh.DEVNULL,
+                ),
                 SIGNAL_TIMEOUT,
             )
         except (asyncssh.Error, OSError):
             logger.warning(
                 "Could not send SIG%s to a run's processes on host %r", name, self._host.name
+            )
+            return None
+        message = _last_line(result.stderr)
+        if result.exit_status == 0 or "no such process" in message.lower():
+            return None
+        return message or f"kill exited with status {result.exit_status}"
+
+    async def _check_group(
+        self,
+        connection: asyncssh.SSHClientConnection,
+        pgid: int,
+        failure: str | None,
+        on_line: LineCallback,
+    ) -> None:
+        """Warn, in the app log and the run log, if process group ``pgid`` is still running.
+
+        The check takes at most :data:`GROUP_CHECK_TIMEOUT` seconds. If it cannot be made,
+        a ``kill`` that failed (``failure``) is reported instead.
+        """
+        try:
+            result = await asyncio.wait_for(
+                connection.run(build_group_check(pgid), stdin=asyncssh.DEVNULL),
+                GROUP_CHECK_TIMEOUT,
+            )
+        except (asyncssh.Error, OSError):
+            reason = failure
+        else:
+            if result.exit_status == 0:
+                return
+            reason = _last_line(result.stdout) or failure
+        if reason is None:
+            return
+        reason = reason[:MAX_REASON_LENGTH]
+        logger.warning(
+            "The command of a run on host %r may still be running there: could not stop "
+            "process group %d (%s)",
+            self._host.name,
+            pgid,
+            reason,
+        )
+        # The callback may be what failed; the warning above is logged either way.
+        with contextlib.suppress(Exception):
+            await on_line(
+                "stderr",
+                f"marten: the command may still be running on {self._where}: could not "
+                f"stop process group {pgid} ({reason})",
             )
 
     @staticmethod
