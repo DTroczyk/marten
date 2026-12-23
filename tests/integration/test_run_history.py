@@ -132,7 +132,7 @@ async def test_runs_are_filtered_by_script_and_status(history: History) -> None:
 
     response = await history.client.get(f"{PREFIX}/runs", params={"script": "hello"})
     assert run_ids(response.text) == [hello_failed, hello_ok]
-    assert '<option value="hello" selected>hello</option>' in response.text
+    assert '<option value="hello" selected>Hello</option>' in response.text
     assert f'hx-get="{PREFIX}/partials/runs?script=hello"' in response.text
     assert f'<a href="{PREFIX}/runs">Clear filters</a>' in response.text
 

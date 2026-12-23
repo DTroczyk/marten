@@ -11,11 +11,13 @@ from babel import Locale
 from starlette.requests import Request
 
 from marten.web.formatting import (
+    format_clock,
     format_date,
     format_datetime,
     format_duration,
     format_number,
     format_time,
+    format_timestamp,
 )
 from marten.web.i18n import LOCALES_DIR, I18n, load_catalogs
 from marten.web.rendering import create_templates
@@ -41,6 +43,16 @@ def test_datetime_width() -> None:
     assert format_datetime(LATE_EVENING_UTC, PL, WARSAW, "short") == "6.01.2026, 00:30"
 
 
+def test_timestamp_is_a_medium_date_and_a_time_without_seconds() -> None:
+    assert format_timestamp(LATE_EVENING_UTC, PL, WARSAW) == "6 sty 2026, 00:30"
+    assert format_timestamp(LATE_EVENING_UTC, EN, WARSAW) == "Jan 6, 2026, 12:30\u202fAM"
+
+
+def test_clock_has_seconds_on_a_24_hour_clock_in_every_language() -> None:
+    assert format_clock(LATE_EVENING_UTC, PL, WARSAW) == "00:30:15"
+    assert format_clock(LATE_EVENING_UTC, EN, WARSAW) == "00:30:15"
+
+
 def test_date_is_the_local_calendar_day() -> None:
     assert format_date(LATE_EVENING_UTC, PL, WARSAW) == "6 sty 2026"
     assert format_date(LATE_EVENING_UTC, EN, ZoneInfo("UTC")) == "Jan 5, 2026"
@@ -58,7 +70,9 @@ def test_summer_time_is_applied() -> None:
     assert format_time(summer, PL, WARSAW) == "14:00"
 
 
-@pytest.mark.parametrize("formatter", [format_datetime, format_date, format_time])
+@pytest.mark.parametrize(
+    "formatter", [format_datetime, format_date, format_time, format_timestamp, format_clock]
+)
 def test_naive_datetimes_are_rejected(formatter: Callable[[datetime, Locale, tzinfo], str]) -> None:
     with pytest.raises(ValueError, match="naive datetime"):
         formatter(datetime(2026, 1, 5, 12, 0), PL, WARSAW)
@@ -127,10 +141,15 @@ def test_negative_duration_is_rejected() -> None:
 @pytest.mark.parametrize(
     ("language", "expected"),
     [
-        ("pl", "6 sty 2026, 00:30:15|6 sty 2026|00:30|1\xa0234,5|2 min i 13 sek.|2 minuty"),
+        (
+            "pl",
+            "6 sty 2026, 00:30|6 sty 2026, 00:30:15|6 sty 2026|00:30"
+            "|1\xa0234,5|2 min i 13 sek.|2 minuty",
+        ),
         (
             "en",
-            "Jan 6, 2026, 12:30:15\u202fAM|Jan 6, 2026|12:30\u202fAM"
+            "Jan 6, 2026, 12:30\u202fAM|Jan 6, 2026, 12:30:15\u202fAM|Jan 6, 2026"
+            "|12:30\u202fAM"
             "|1,234.5|2 min 13 sec|2 minutes",
         ),
     ],
@@ -141,7 +160,8 @@ def test_template_filters_use_the_request_localization(language: str, expected: 
     cookie = (b"cookie", f"marten_lang={language}".encode())
     request = Request({"type": "http", "method": "GET", "headers": [cookie], "app": app})
     template = create_templates().env.from_string(
-        "{{ at | datetime }}|{{ at | date }}|{{ at | time }}|{{ n | number }}"
+        "{{ at | timestamp }}|{{ at | datetime }}|{{ at | date }}|{{ at | time }}"
+        "|{{ n | number }}"
         "|{{ ms | duration }}|{{ 120000 | duration('long') }}"
     )
     rendered = template.render(request=request, at=LATE_EVENING_UTC, n=1234.5, ms=133_000)

@@ -53,13 +53,50 @@
   color: var(--pico-ins-color);
 }
 
+/* Run log: the local time and the text in columns; standard error is highlighted with a
+   colour and a bar, and named for screen readers. */
 .run-log {
   max-height: 70vh;
   overflow: auto;
+  margin-bottom: var(--pico-spacing);
   padding: 0.75rem;
+  border-radius: var(--pico-border-radius);
+  background: var(--pico-code-background-color);
+  color: var(--pico-code-color);
+  font-family: var(--pico-font-family-monospace);
   font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.log-line {
+  display: grid;
+  grid-template-columns: 8ch 1fr;
+  gap: 1ch;
+  padding-left: 0.375rem;
+  border-left: 0.1875rem solid transparent;
+}
+
+.log-time {
+  color: var(--pico-muted-color);
+}
+
+.log-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.log-stderr {
+  border-left-color: var(--pico-del-color);
+  color: var(--pico-del-color);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .facts dt {

@@ -1,8 +1,11 @@
 """Dates, times, durations and numbers formatted for the active language (spec §10).
 
 The functions take a Babel locale and the configured time zone explicitly; templates get them
-as filters bound to the request's localization: ``{{ run.started_at | datetime }}``,
-``| date``, ``| time``, ``| duration`` (from milliseconds) and ``| number``.
+as filters bound to the request's localization: ``{{ run.started_at | timestamp }}``,
+``| datetime``, ``| date``, ``| time``, ``| duration`` (from milliseconds) and ``| number``.
+
+Pages show points in time with :func:`format_timestamp` (through the ``timestamp`` macro of
+``_labels.html``), so every page uses the same form; log lines use :func:`format_clock`.
 """
 
 from datetime import datetime, tzinfo
@@ -54,6 +57,23 @@ def format_time(value: datetime, locale: Locale, timezone: tzinfo, width: Width 
     return dates.format_time(_local(value, timezone), width, locale=locale)
 
 
+def format_timestamp(value: datetime, locale: Locale, timezone: tzinfo) -> str:
+    """The form of a point in time used across the UI: a medium date and the time of day
+    without seconds, joined as the language joins them, e.g. ``6 sty 2026, 00:30`` or
+    ``Jan 6, 2026, 12:30 AM``."""
+    local = _local(value, timezone)
+    date_text = dates.format_date(local.date(), "medium", locale=locale)
+    time_text = dates.format_time(local, "short", locale=locale)
+    # Babel joins date and time the same way in format_datetime.
+    pattern = str(dates.get_datetime_format("medium", locale=locale)).replace("'", "")
+    return pattern.replace("{1}", date_text).replace("{0}", time_text)
+
+
+def format_clock(value: datetime, locale: Locale, timezone: tzinfo) -> str:
+    """The time of day with seconds on a 24-hour clock, e.g. ``16:47:51``, for log lines."""
+    return dates.format_time(_local(value, timezone), "HH:mm:ss", locale=locale)
+
+
 def format_number(value: int | float | Decimal, locale: Locale) -> str:
     """A number with the locale's separators, e.g. ``1,234.5`` or ``1 234,5``."""
     return numbers.format_decimal(value, locale=locale)
@@ -89,6 +109,12 @@ def _datetime_filter(
 
 
 @jinja2.pass_context
+def _timestamp_filter(context: jinja2.runtime.Context, value: datetime) -> str:
+    localization = context_localization(context)
+    return format_timestamp(value, localization.locale, localization.timezone)
+
+
+@jinja2.pass_context
 def _date_filter(context: jinja2.runtime.Context, value: datetime, width: Width = "medium") -> str:
     localization = context_localization(context)
     return format_date(value, localization.locale, localization.timezone, width)
@@ -113,7 +139,9 @@ def _duration_filter(
 
 
 def install_formatting(env: jinja2.Environment) -> None:
-    """Register the ``datetime``, ``date``, ``time``, ``number`` and ``duration`` filters."""
+    """Register the ``timestamp``, ``datetime``, ``date``, ``time``, ``number`` and
+    ``duration`` filters."""
+    env.filters["timestamp"] = _timestamp_filter
     env.filters["datetime"] = _datetime_filter
     env.filters["date"] = _date_filter
     env.filters["time"] = _time_filter

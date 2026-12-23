@@ -175,7 +175,7 @@ Local logs: one file per run, at most `keep_runs` runs per script, each log trun
 - Size: a log that grows past 10 MB during a run, or is larger than 5 MB when the run ends, keeps only its last 5 MB, starting at a whole line, after the line `[log truncated: earlier output removed]`.
 - Skipped runs never start and have no log file.
 - Retention (§3 step 7) keeps the runs that ended most recently, so a run that has just ended is kept even if runs were skipped while it ran.
-- The run detail page follows an active run's log through Server-Sent Events (`GET {BASE_PATH}/runs/<run-id>/log/stream`: `log` events with log lines, then `end` with the final status).
+- The run detail page follows an active run's log through Server-Sent Events (`GET {BASE_PATH}/runs/<run-id>/log/stream`: `log` events with log lines as JSON `[time, at, stderr, text]` lists, then `end` with the final status). The page shows each line's local time (`HH:MM:SS`) and text in columns and highlights `err` lines; the log file keeps its format.
 
 Central logging is optional and not tied to one product. The app emits its own events (below); **event sinks** deliver them to external systems. `EVENT_SINKS` selects zero or more sinks; with none, no events leave the app. v0.1 ships one sink, `seq`; others (e.g. OpenTelemetry/OTLP, JSON lines on stdout) can be added later (ADR 0007).
 

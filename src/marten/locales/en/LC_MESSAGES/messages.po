@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-23 16:04+0000\n"
+"POT-Creation-Date: 2026-12-23 16:48+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -391,7 +391,7 @@ msgstr ""
 
 #: src/marten/web/templates/run.html
 #, python-format
-msgid "Run %(id)s"
+msgid "Run #%(id)s"
 msgstr ""
 
 #: src/marten/web/templates/run.html
@@ -442,6 +442,10 @@ msgstr ""
 
 #: src/marten/web/templates/run.html
 msgid "Log"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Error output:"
 msgstr ""
 
 #: src/marten/web/templates/run.html

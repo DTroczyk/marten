@@ -1,14 +1,19 @@
 """Tests for the run detail page and its live log stream through the app."""
 
 import asyncio
+import json
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
 import yaml
+from babel import Locale
 from fastapi import FastAPI
 from starlette.types import Message
 
@@ -18,11 +23,18 @@ from marten.logs.paths import log_path
 from marten.main import create_app
 from marten.runner.secrets import SecretsEnvProvider
 from marten.runner.service import RunService
+from marten.web.formatting import format_clock
 from marten.web.i18n import LANGUAGE_COOKIE
 from tests.integration.test_auth import PASSWORD_HASH, PEER, running, sign_in
 from tests.integration.test_run_service import GatedExecutor
 
 PREFIX = "/marten"
+WARSAW = ZoneInfo("Europe/Warsaw")
+LOG_LINE = re.compile(
+    r'<div class="log-line( log-stderr)?">\s*'
+    r'<time class="log-time" datetime="[^"]+">(\d\d:\d\d:\d\d)</time>\s*'
+    r'<span class="log-text">(.*?)</span>\s*</div>'
+)
 
 
 @dataclass
@@ -103,14 +115,21 @@ async def test_finished_run_page_shows_the_run_and_its_log(panel: Panel) -> None
     response = await panel.client.get(f"{PREFIX}/runs/{run_id}")
     assert response.status_code == 200
     html = response.text
-    assert f"<title>Run {run_id} · Marten</title>" in html
-    assert f'<p><a href="{PREFIX}/scripts/hello">hello</a></p>' in html
+    assert f"<title>Run #{run_id} · Marten</title>" in html
+    assert f"<h1>Run #{run_id}</h1>" in html
+    assert f'<a href="{PREFIX}/scripts/hello">Hello</a>' in html
+    assert "<code>hello</code>" in html
     assert f'href="{PREFIX}/runs" aria-current="page">Runs</a>' in html
     assert "Succeeded" in html
     assert "Manual" in html
     assert "<dd>0</dd>" in html
-    assert " out | hello &lt;b&gt;world&lt;/b&gt;\n" in html
-    assert " err | oops\n" in html
+    # Log lines: local time and text in columns, no stream marker, standard error marked.
+    lines = re.findall(LOG_LINE, html)
+    assert [(stderr, text) for stderr, _, text in lines] == [
+        ("", "hello &lt;b&gt;world&lt;/b&gt;"),
+        (" log-stderr", '<span class="visually-hidden">Error output: </span>oops'),
+    ]
+    assert " out | " not in html
     assert "<b>world</b>" not in html
     assert "data-stream-url" not in html
     assert "run-log.js" not in html
@@ -121,7 +140,7 @@ async def test_run_page_in_polish(panel: Panel) -> None:
     panel.client.cookies.set(LANGUAGE_COOKIE, "pl")
     html = (await panel.client.get(f"{PREFIX}/runs/{run_id}")).text
     assert '<html lang="pl">' in html
-    assert f"<title>Uruchomienie {run_id} · Marten</title>" in html
+    assert f"<title>Uruchomienie #{run_id} · Marten</title>" in html
     assert "Nieudane" in html
     assert "Ręcznie" in html
     assert "Kod wyjścia" in html
@@ -156,8 +175,11 @@ async def test_finished_run_stream_sends_the_log_then_the_end(panel: Panel) -> N
     data = log.split("\n")
     assert data[0] == "event: log"
     assert data[1].startswith("data: ")
-    assert data[1].endswith(" out | hello <b>world</b>")
-    assert data[2].endswith(" err | oops")
+    lines = json.loads(data[1].removeprefix("data: "))
+    assert [line[2:] for line in lines] == [[False, "hello <b>world</b>"], [True, "oops"]]
+    for time, at, _, _ in lines:
+        assert time == format_clock(datetime.fromisoformat(at), Locale.parse("en"), WARSAW)
+    assert len(data) == 2
     assert end == "event: end\ndata: succeeded"
 
 
@@ -205,7 +227,7 @@ async def test_active_run_page_follows_the_log_live(panel: Panel) -> None:
     response = await asyncio.wait_for(request, 10)
     log, end, rest = response.text.split("\n\n")
     assert log.startswith("event: log\ndata: ")
-    assert log.endswith(f" out | run {run_id}")
+    assert log.endswith(f', false, "run {run_id}"]]')
     assert log.count("data: ") == 1
     assert end == "event: end\ndata: succeeded"
     assert rest == ""
