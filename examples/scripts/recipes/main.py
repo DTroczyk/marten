@@ -36,7 +36,7 @@ from email.message import Message
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 EXTRACT_PROMPT = PROMPTS_DIR / "extract.md"
@@ -53,7 +53,9 @@ USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/131.0.0.0 Safari/537.36"
 )
-FETCH_TIMEOUT = 30  # seconds
+# Seconds per socket operation (connect, each read), not for the whole download: a server
+# that trickles data can take longer, and only the script's own `timeout` bounds that.
+FETCH_TIMEOUT = 30
 MAX_PAGE_BYTES = 5 * 1024 * 1024
 OLLAMA_TIMEOUT = 600  # seconds; a small model on a CPU can take minutes per page
 OLLAMA_CONTEXT = 16384  # tokens; room for the page text plus the prompt and the answer
@@ -103,9 +105,29 @@ def parse_links(raw: str) -> list[str]:
 # --- Fetching ------------------------------------------------------------------------------
 
 
+def is_http(url: str) -> bool:
+    """True when ``url`` is an http or https URL."""
+    return urlsplit(url).scheme.lower() in ("http", "https")
+
+
+class HttpOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follows redirects only to http(s) URLs (the standard handler also follows ftp)."""
+
+    def http_error_302(
+        self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Message
+    ) -> Any:
+        target = headers.get("location") or headers.get("uri") or ""
+        if not is_http(urljoin(req.full_url, target)):
+            fp.close()
+            raise RecipeError("redirected to a link that is not http(s)")
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
 def fetch_page(url: str) -> str:
-    """Download ``url`` and return its HTML as text."""
-    if urlsplit(url).scheme not in ("http", "https"):
+    """Download ``url`` and return its HTML as text (at most ``MAX_PAGE_BYTES`` of it)."""
+    if not is_http(url):
         raise RecipeError("not an http(s) link")
     request = urllib.request.Request(  # noqa: S310 - scheme checked above
         url,
@@ -115,9 +137,12 @@ def fetch_page(url: str) -> str:
             "Accept-Language": "pl,en;q=0.8",
         },
     )
+    opener = urllib.request.build_opener(HttpOnlyRedirectHandler)
     try:
-        # The scheme is checked above, so urlopen cannot be pointed at file:// or similar.
-        with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT) as response:  # noqa: S310
+        # The scheme is checked above and on every redirect, and again on the final URL.
+        with opener.open(request, timeout=FETCH_TIMEOUT) as response:
+            if not is_http(response.geturl()):
+                raise RecipeError("redirected to a link that is not http(s)")
             body: bytes = response.read(MAX_PAGE_BYTES)
             headers: Message = response.headers
     except urllib.error.HTTPError as error:
@@ -222,6 +247,14 @@ def find_json_ld_recipe(blocks: list[str]) -> dict[str, Any] | None:
     return None
 
 
+def has_type(node: dict[str, Any], name: str) -> bool:
+    """True when ``node``'s ``@type`` includes ``name``, also as ``schema:Recipe`` or a URL."""
+    return any(
+        isinstance(value, str) and re.split(r"[/:#]", value.strip())[-1] == name
+        for value in as_list(node.get("@type"))
+    )
+
+
 def find_recipe_node(node: Any) -> dict[str, Any] | None:
     """Search ``node`` (``@graph``, lists, nested objects) for an object of type Recipe."""
     if isinstance(node, list):
@@ -232,7 +265,7 @@ def find_recipe_node(node: Any) -> dict[str, Any] | None:
         return None
     if not isinstance(node, dict):
         return None
-    if "Recipe" in as_list(node.get("@type")):
+    if has_type(node, "Recipe"):
         return node
     for value in node.values():
         found = find_recipe_node(value)
@@ -243,7 +276,7 @@ def find_recipe_node(node: Any) -> dict[str, Any] | None:
 
 def recipe_from_json_ld(node: dict[str, Any], url: str) -> Recipe:
     """Turn a schema.org ``Recipe`` object into a ``Recipe``."""
-    title = clean_text(node.get("name"))
+    title = first_text(node.get("name"))
     if not title:
         raise RecipeError("the recipe on the page has no name")
     return Recipe(
@@ -266,7 +299,7 @@ def parse_instructions(value: Any) -> list[InstructionGroup]:
     groups: list[InstructionGroup] = []
     loose = InstructionGroup(name=None)
     for item in as_list(value):
-        if isinstance(item, dict) and "HowToSection" in as_list(item.get("@type")):
+        if isinstance(item, dict) and has_type(item, "HowToSection"):
             if loose.steps:
                 groups.append(loose)
                 loose = InstructionGroup(name=None)
@@ -297,8 +330,16 @@ def collect_steps(value: Any) -> list[str]:
 
 
 def parse_yield(value: Any) -> str | None:
-    """Read ``recipeYield``: a number, a text or a list of them (the longest text wins)."""
-    candidates = [clean_text(item) for item in as_list(value)]
+    """Read ``recipeYield``: a number, a text, a ``QuantitativeValue`` or a list of them.
+
+    From a list, the longest text wins (``["4", "4 servings"]`` gives ``4 servings``).
+    """
+    candidates = [
+        clean_text(f"{item.get('value', '')} {item.get('unitText', '')}")
+        if isinstance(item, dict) and "value" in item
+        else clean_text(item)
+        for item in as_list(value)
+    ]
     candidates = [text for text in candidates if text]
     return max(candidates, key=len) if candidates else None
 
@@ -351,6 +392,20 @@ def split_lines(value: str) -> list[str]:
     return [clean_text(line) for line in with_breaks.splitlines()]
 
 
+def first_text(value: Any) -> str:
+    """The first non-empty text of a value that may be a list (e.g. several ``name``s)."""
+    return next((text for item in as_list(value) if (text := clean_text(item))), "")
+
+
+CODE_FENCE = re.compile(r"^```[\w-]*[ \t]*\n(?P<body>.*?)\n```$", re.DOTALL)
+
+
+def strip_code_fence(text: str) -> str:
+    """Remove one code fence around the whole of ``text`` (models like to add one)."""
+    match = CODE_FENCE.match(text.strip())
+    return match.group("body").strip() if match else text.strip()
+
+
 def clean_text(value: Any) -> str:
     """Text of a JSON-LD value with HTML tags and entities removed and spaces collapsed."""
     if isinstance(value, bool) or value is None:
@@ -371,7 +426,7 @@ class Ollama:
     """A minimal client of the Ollama chat API (``/api/chat``, no streaming)."""
 
     def __init__(self, base_url: str | None, model: str) -> None:
-        self.base_url = (base_url or "").rstrip("/")
+        self.base_url = (base_url or "").strip().rstrip("/")
         self.model = model
 
     def chat(self, system: str, user: str, response_format: Any = None) -> str:
@@ -490,7 +545,8 @@ def render_recipe(recipe: Recipe, ollama: Ollama) -> str:
     format_prompt = FORMAT_PROMPT.read_text(encoding="utf-8")
     if format_is_pending(format_prompt):
         return render_interim(recipe)
-    return ollama.chat(format_prompt, json.dumps(asdict(recipe), ensure_ascii=False, indent=2))
+    recipe_json = json.dumps(asdict(recipe), ensure_ascii=False, indent=2)
+    return strip_code_fence(ollama.chat(format_prompt, recipe_json))
 
 
 def render_interim(recipe: Recipe) -> str:
@@ -531,15 +587,30 @@ def log(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
+def json_ld_recipe(parser: PageParser, url: str) -> Recipe | None:
+    """The page's schema.org Recipe, or None when it has none or one without content."""
+    node = find_json_ld_recipe(parser.json_ld)
+    if node is None:
+        log("  no schema.org Recipe on the page")
+        return None
+    try:
+        recipe = recipe_from_json_ld(node, url)
+    except RecipeError as error:
+        log(f"  the schema.org Recipe is not usable: {error}")
+        return None
+    if not (recipe.ingredients or recipe.instructions):
+        log("  the schema.org Recipe has no ingredients and no steps")
+        return None
+    log("  found a schema.org Recipe")
+    return recipe
+
+
 def process_link(url: str, ollama: Ollama) -> str:
     """Fetch one link and return its recipe rendered as Markdown."""
     parser = parse_page(fetch_page(url))
-    node = find_json_ld_recipe(parser.json_ld)
-    if node is not None:
-        log("  found a schema.org Recipe")
-        recipe = recipe_from_json_ld(node, url)
-    else:
-        log("  no schema.org Recipe on the page, asking Ollama to extract it")
+    recipe = json_ld_recipe(parser, url)
+    if recipe is None:
+        log("  asking Ollama to extract the recipe from the page text")
         recipe = recipe_from_page_text(page_text_for_model(parser), url, ollama)
     log(f"  recipe: {recipe.title}")
     return render_recipe(recipe, ollama)

@@ -101,6 +101,11 @@ params:
     label: Links (one per line)
     type: textarea
     required: true
+  - name: model
+    label: Ollama model
+    type: text
+    default: qwen3:4b-instruct
+    help: Used for pages without schema.org recipe data
 schedule:
   cron: null               # e.g. "30 2 * * *"
 timeout: 2h

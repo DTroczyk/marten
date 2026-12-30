@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -203,13 +203,104 @@ def test_interim_format() -> None:
     )
 
 
-class _Pages(BaseHTTPRequestHandler):
-    """Serves a JSON-LD recipe at ``/recipe``, a page without one at ``/plain``, else 404."""
+@pytest.mark.parametrize(
+    "type_",
+    ["Recipe", "schema:Recipe", "https://schema.org/Recipe", "http://schema.org/Recipe"],
+)
+def test_find_recipe_node_with_prefixed_type(type_: str) -> None:
+    node = {"@type": type_, "name": "Soup"}
+    assert recipes.find_recipe_node({"@graph": [{"@type": "WebPage"}, node]}) == node
+
+
+def test_find_recipe_node_ignores_similar_types() -> None:
+    assert recipes.find_recipe_node({"@type": "https://schema.org/NotARecipe"}) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        ({"@type": "QuantitativeValue", "value": 4, "unitText": "servings"}, "4 servings"),
+        ({"@type": "QuantitativeValue", "value": "6"}, "6"),
+        ([2, {"value": 2, "unitText": "loaves"}], "2 loaves"),
+        (8, "8"),
+        (None, None),
+    ],
+)
+def test_parse_yield(value: Any, text: str | None) -> None:
+    assert recipes.parse_yield(value) == text
+
+
+def test_recipe_name_given_as_a_list() -> None:
+    node = {"@type": "Recipe", "name": ["", "Soup", "Zupa"], "recipeIngredient": ["water"]}
+    assert recipes.recipe_from_json_ld(node, "https://a.example/").title == "Soup"
+
+
+@pytest.mark.parametrize(
+    ("body", "charset", "text"),
+    [
+        ('<meta charset="iso-8859-2"><p>Żurek</p>'.encode("iso-8859-2"), None, "Żurek"),
+        (
+            "<meta http-equiv='Content-Type' content='text/html; charset=windows-1250'>Łódź".encode(
+                "windows-1250"
+            ),
+            None,
+            "Łódź",
+        ),
+        ("<p>Żurek</p>".encode(), "no-such-codec", "Żurek"),
+        ('<meta charset="no-such-codec"><p>Żurek</p>'.encode(), None, "Żurek"),
+        ("<p>Żurek</p>".encode("iso-8859-2"), "iso-8859-2", "Żurek"),
+    ],
+)
+def test_decode_page(body: bytes, charset: str | None, text: str) -> None:
+    assert text in recipes.decode_page(body, charset)
+
+
+@pytest.mark.parametrize(
+    ("answer", "markdown"),
+    [
+        ("```markdown\n# Soup\n\n- water\n```", "# Soup\n\n- water"),
+        ("```\n# Soup\n```\n", "# Soup"),
+        ("# Soup\n\n```\ncode\n```", "# Soup\n\n```\ncode\n```"),
+        ("  # Soup  ", "# Soup"),
+    ],
+)
+def test_strip_code_fence(answer: str, markdown: str) -> None:
+    assert recipes.strip_code_fence(answer) == markdown
+
+
+SOUP_EXTRACTED = {
+    "found": True,
+    "title": "Grandma's soup",
+    "recipe_yield": "2 servings",
+    "ingredients": ["1 l water"],
+    "steps": ["Boil the water."],
+}
+
+
+class _Site(BaseHTTPRequestHandler):
+    """A small test site and a fake Ollama ``/api/chat``.
+
+    ``chat_answer`` is the content the fake Ollama answers; ``chat_requests`` collects the
+    request bodies it received.
+    """
+
+    chat_answer = json.dumps(SOUP_EXTRACTED)
+    chat_requests: ClassVar[list[dict[str, Any]]] = []
 
     def do_GET(self) -> None:
+        redirects = {"/to-file": "file:///etc/passwd", "/to-ftp": "ftp://127.0.0.1:9/recipe"}
+        if self.path in redirects:
+            self.send_response(302)
+            self.send_header("Location", redirects[self.path])
+            self.end_headers()
+            return
         pages = {
             "/recipe": page(JSON_LD_RECIPE),
             "/plain": page(body="<p>Grandma's soup: boil water.</p>"),
+            "/empty-recipe": page(
+                {"@type": "Recipe", "name": "Teaser"}, "<p>Grandma's soup: boil water.</p>"
+            ),
+            "/big": page(body="<p>" + "x" * 1000 + "</p>"),
         }
         body = pages.get(self.path)
         self.send_response(200 if body else 404)
@@ -217,13 +308,23 @@ class _Pages(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write((body or "missing").encode("utf-8"))
 
+    def do_POST(self) -> None:
+        length = int(self.headers["Content-Length"])
+        self.chat_requests.append(json.loads(self.rfile.read(length)))
+        answer = json.dumps({"message": {"role": "assistant", "content": self.chat_answer}})
+        self.send_response(200 if self.path == "/api/chat" else 404)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(answer.encode("utf-8"))
+
     def log_message(self, format: str, *args: Any) -> None:
         """Keep the test output quiet."""
 
 
 @pytest.fixture
-def site() -> Iterator[str]:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Pages)
+def site(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    monkeypatch.setattr(_Site, "chat_requests", [])
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Site)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield f"http://127.0.0.1:{server.server_address[1]}"
@@ -231,39 +332,103 @@ def site() -> Iterator[str]:
     server.server_close()
 
 
-def run_main(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, links: str) -> int:
+@pytest.mark.parametrize("path", ["/to-file", "/to-ftp"])
+def test_fetch_page_refuses_redirects_to_other_schemes(site: str, path: str) -> None:
+    with pytest.raises(recipes.RecipeError, match="redirected to a link that is not http"):
+        recipes.fetch_page(site + path)
+
+
+def test_fetch_page_caps_the_size(monkeypatch: pytest.MonkeyPatch, site: str) -> None:
+    monkeypatch.setattr(recipes, "MAX_PAGE_BYTES", 100)
+    assert len(recipes.fetch_page(f"{site}/big")) == 100
+
+
+def test_recipe_from_page_text_with_ollama(site: str) -> None:
+    ollama = recipes.Ollama(f" {site}/ \n", "tiny-model")
+    recipe = recipes.recipe_from_page_text("Grandma's soup", "https://a.example/", ollama)
+
+    assert recipe.title == "Grandma's soup"
+    assert recipe.recipe_yield == "2 servings"
+    assert recipe.ingredients == ["1 l water"]
+    assert recipe.instructions[0].steps == ["Boil the water."]
+    (request,) = _Site.chat_requests
+    assert request["model"] == "tiny-model"
+    assert request["stream"] is False
+    assert request["format"] == recipes.EXTRACT_SCHEMA
+    assert request["messages"][0]["content"] == recipes.EXTRACT_PROMPT.read_text(encoding="utf-8")
+    assert request["messages"][1]["content"] == "URL: https://a.example/\n\nGrandma's soup"
+
+
+def test_render_recipe_with_a_format_uses_ollama(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, site: str
+) -> None:
+    format_prompt = tmp_path / "format.md"
+    format_prompt.write_text("Write the recipe as Markdown.", encoding="utf-8")
+    monkeypatch.setattr(recipes, "FORMAT_PROMPT", format_prompt)
+    monkeypatch.setattr(_Site, "chat_answer", "```markdown\n# Zupa\n```")
+    recipe = recipes.Recipe(title="Soup", url="https://a.example/", ingredients=["water"])
+
+    assert recipes.render_recipe(recipe, recipes.Ollama(site, "m")) == "# Zupa"
+    (request,) = _Site.chat_requests
+    assert request["messages"][0]["content"] == "Write the recipe as Markdown."
+    assert json.loads(request["messages"][1]["content"])["title"] == "Soup"
+    assert "format" not in request
+
+
+def run_main(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, links: str, ollama_url: str) -> int:
     monkeypatch.setenv("PARAM_LINKS", links)
     monkeypatch.setenv("RUN_OUTPUT_DIR", str(tmp_path))
-    # Nothing listens on port 9: Ollama is unavailable.
-    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("OLLAMA_URL", ollama_url)
     result: int = recipes.main()
     return result
+
+
+# Nothing listens on port 9: Ollama is unavailable.
+NO_OLLAMA = "http://127.0.0.1:9"
 
 
 def test_main_continues_after_failed_links(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, site: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    links = f"{site}/missing\n{site}/plain\nftp://a.example/\n{site}/recipe\n{site}/recipe\n"
-    assert run_main(monkeypatch, tmp_path, links) == 0
+    links = (
+        f"{site}/missing\n{site}/plain\nftp://a.example/\n{site}/to-file\n{site}/to-ftp\n"
+        f"{site}/recipe\n{site}/recipe\n"
+    )
+    assert run_main(monkeypatch, tmp_path, links, NO_OLLAMA) == 0
 
     markdown = (tmp_path / "recipes.md").read_text(encoding="utf-8")
     sections = markdown.split("\n\n---\n\n")
-    assert len(sections) == 4
+    assert len(sections) == 6
     assert sections[0] == f"> **Not processed:** <{site}/missing> (HTTP 404 Not Found)"
     assert sections[1].startswith(f"> **Not processed:** <{site}/plain> (Ollama is not reachable")
     assert sections[2] == "> **Not processed:** <ftp://a.example/> (not an http(s) link)"
-    assert sections[3].startswith("# Pancakes & jam")
+    for section, path in zip(sections[3:5], ["/to-file", "/to-ftp"], strict=True):
+        assert section == (
+            f"> **Not processed:** <{site}{path}> (redirected to a link that is not http(s))"
+        )
+    assert sections[5].startswith("# Pancakes & jam")
     captured = capsys.readouterr()
     assert markdown in captured.out
-    assert "127.0.0.1:9" not in captured.out + captured.err
+    assert NO_OLLAMA not in captured.out + captured.err
+
+
+def test_main_uses_ollama_for_pages_without_a_usable_recipe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, site: str
+) -> None:
+    monkeypatch.setenv("PARAM_MODEL", "tiny-model")
+    assert run_main(monkeypatch, tmp_path, f"{site}/plain\n{site}/empty-recipe", site) == 0
+
+    sections = (tmp_path / "recipes.md").read_text(encoding="utf-8").split("\n\n---\n\n")
+    assert [section.splitlines()[0] for section in sections] == ["# Grandma's soup"] * 2
+    assert [request["model"] for request in _Site.chat_requests] == ["tiny-model"] * 2
 
 
 def test_main_fails_when_no_recipe_was_produced(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, site: str
 ) -> None:
-    assert run_main(monkeypatch, tmp_path, f"{site}/missing") == 1
+    assert run_main(monkeypatch, tmp_path, f"{site}/missing", NO_OLLAMA) == 1
     assert "Not processed" in (tmp_path / "recipes.md").read_text(encoding="utf-8")
 
 
 def test_main_without_links(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    assert run_main(monkeypatch, tmp_path, " \n ") == 1
+    assert run_main(monkeypatch, tmp_path, " \n ", NO_OLLAMA) == 1
