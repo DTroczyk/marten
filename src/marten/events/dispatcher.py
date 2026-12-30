@@ -180,8 +180,8 @@ class EventDispatcher:
         ``call_soon_threadsafe``, so the buffers are only touched on the loop thread. Such
         events wait in the loop's ready queue, and the buffer limits apply to them only once
         they reach the loop. An event emitted from another thread after the loop has closed
-        is dropped. Before
-        :meth:`start` the event is buffered directly; call it from one thread only then.
+        is dropped. Before :meth:`start` the event is buffered directly; call it from one
+        thread only then.
         """
         if not self._channels or self._closed:
             return
