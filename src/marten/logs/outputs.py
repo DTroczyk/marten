@@ -23,6 +23,13 @@ OUTPUT_FOLDER = "output"
 MAX_LISTED_FILES = 200
 """The run page lists at most this many output files."""
 
+MAX_VISITED_ENTRIES = 10_000
+"""Listing stops after this many folder entries (files, folders, links and others), so a
+huge tree cannot slow down every load of the run page; the listing is then truncated."""
+
+MAX_DEPTH = 32
+"""Folders nested deeper below the output folder are not listed (the listing is truncated)."""
+
 MAX_PREVIEW_BYTES = 1024 * 1024
 """Larger files can be downloaded but not previewed."""
 
@@ -46,6 +53,9 @@ PREVIEW_SUFFIXES = frozenset(
     }
 )
 """Files with these suffixes (any case) are previewed as text."""
+
+_FOLDER_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
 
 @dataclass(frozen=True)
@@ -88,23 +98,43 @@ def output_folder(data_dir: Path, script_id: str, run_id: int) -> Path:
     return run_folder(data_dir, script_id, run_id) / OUTPUT_FOLDER
 
 
-def _checked_root(data_dir: Path, script_id: str, run_id: int) -> Path | None:
-    """The run's output folder if it is a real folder at its expected place, else ``None``.
+def _is_name(value: str) -> bool:
+    """Whether ``value`` is one usable path component that can be shown and put in a URL.
 
-    A folder reached through a symbolic link (any part of the path below ``DATA_DIR/runs``)
-    or a script id that is not a single path component is refused.
+    Refused: empty, ``.``, ``..``, names with ``/``, ``\\`` or NUL and names that are not
+    valid UTF-8 (on Linux, undecodable bytes arrive as surrogate escapes).
     """
-    runs_root = (data_dir / RUNS_FOLDER).resolve()
-    expected = runs_root / script_id / str(run_id) / OUTPUT_FOLDER
-    if expected.parent.parent.parent != runs_root:
-        return None
-    folder = output_folder(data_dir, script_id, run_id)
+    if value in {"", ".", ".."} or any(char in value for char in "/\\\x00"):
+        return False
     try:
-        if folder.resolve(strict=True) != expected or not folder.is_dir():
-            return None
-    except (OSError, RuntimeError):
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _open_output_root(data_dir: Path, script_id: str, run_id: int) -> int | None:
+    """A descriptor of the run's output folder, or ``None`` when it is missing or refused.
+
+    The folder is opened one component at a time below ``<DATA_DIR>/runs`` with
+    ``O_NOFOLLOW``, so a symbolic link anywhere on the way is refused even when it appears
+    after a check. The caller closes the descriptor.
+    """
+    if not _is_name(script_id):
         return None
-    return expected
+    try:
+        descriptor = os.open(data_dir / RUNS_FOLDER, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        for name in (script_id, str(run_id), OUTPUT_FOLDER):
+            child = os.open(name, _FOLDER_FLAGS, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+    except OSError:
+        os.close(descriptor)
+        return None
+    return descriptor
 
 
 def is_previewable(path: str, size: int) -> bool:
@@ -112,47 +142,76 @@ def is_previewable(path: str, size: int) -> bool:
     return PurePosixPath(path).suffix.lower() in PREVIEW_SUFFIXES and size <= MAX_PREVIEW_BYTES
 
 
+class _Walk:
+    """What :func:`list_output_files` has found so far."""
+
+    def __init__(self) -> None:
+        self.files: list[OutputFile] = []
+        self.visited = 0
+        self.truncated = False
+
+
+def _walk(folder: int, prefix: str, depth: int, walk: _Walk) -> None:
+    """Add the regular files below the open ``folder`` to ``walk``; ``prefix`` names it.
+
+    Subfolders are opened with ``O_NOFOLLOW`` relative to their parent. Stops, marking the
+    walk truncated, after :data:`MAX_VISITED_ENTRIES` entries or below :data:`MAX_DEPTH`.
+    """
+    subfolders: list[str] = []
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            walk.visited += 1
+            if walk.visited > MAX_VISITED_ENTRIES:
+                walk.truncated = True
+                return
+            if not _is_name(entry.name):
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    subfolders.append(entry.name)
+                elif entry.is_file(follow_symlinks=False):
+                    info = entry.stat(follow_symlinks=False)
+                    path = f"{prefix}{entry.name}"
+                    modified = datetime.fromtimestamp(info.st_mtime, UTC)
+                    previewable = is_previewable(path, info.st_size)
+                    walk.files.append(OutputFile(path, info.st_size, modified, previewable))
+            except OSError:
+                continue
+    for name in sorted(subfolders):
+        if depth >= MAX_DEPTH:
+            walk.truncated = True
+            return
+        try:
+            child = os.open(name, _FOLDER_FLAGS, dir_fd=folder)
+        except OSError:
+            continue
+        try:
+            _walk(child, f"{prefix}{name}/", depth + 1, walk)
+        finally:
+            os.close(child)
+        if walk.truncated:
+            return
+
+
 def list_output_files(data_dir: Path, script_id: str, run_id: int) -> OutputListing:
     """The regular files in the run's output folder and its subfolders, sorted by path.
 
-    Symbolic links (to files or folders) and other special files are left out. At most
-    :data:`MAX_LISTED_FILES` files are returned. A missing or refused folder has no files.
+    Symbolic links (to files or folders), other special files and names that are not valid
+    UTF-8 are left out. At most :data:`MAX_LISTED_FILES` files are returned, the first ones
+    by path; ``truncated`` also when the folder tree is too large to read in full. A missing
+    or refused folder has no files.
     """
-    root = _checked_root(data_dir, script_id, run_id)
+    root = _open_output_root(data_dir, script_id, run_id)
     if root is None:
         return OutputListing([], truncated=False)
-    found: list[OutputFile] = []
-    truncated = False
-    for folder, dirnames, filenames in os.walk(root, onerror=None, followlinks=False):
-        dirnames.sort()
-        for name in sorted(filenames):
-            try:
-                info = os.lstat(os.path.join(folder, name))
-            except OSError:
-                continue
-            if not stat.S_ISREG(info.st_mode):
-                continue
-            if len(found) == MAX_LISTED_FILES:
-                truncated = True
-                break
-            relative = Path(folder, name).relative_to(root).as_posix()
-            modified = datetime.fromtimestamp(info.st_mtime, UTC)
-            previewable = is_previewable(relative, info.st_size)
-            found.append(OutputFile(relative, info.st_size, modified, previewable))
-        if truncated:
-            break
-    found.sort(key=lambda file: file.path)
-    return OutputListing(found, truncated)
-
-
-def _relative_parts(path: str) -> tuple[str, ...] | None:
-    """The components of a relative path from a URL, or ``None`` when it is not one."""
-    if not path or "\\" in path or "\x00" in path or path.startswith("/"):
-        return None
-    parts = tuple(path.split("/"))
-    if any(part in {"", ".", ".."} for part in parts):
-        return None
-    return parts
+    walk = _Walk()
+    try:
+        _walk(root, "", 0, walk)
+    finally:
+        os.close(root)
+    files = sorted(walk.files, key=lambda file: file.path)
+    truncated = walk.truncated or len(files) > MAX_LISTED_FILES
+    return OutputListing(files[:MAX_LISTED_FILES], truncated)
 
 
 def open_output_file(data_dir: Path, script_id: str, run_id: int, path: str) -> BinaryIO | None:
@@ -162,23 +221,22 @@ def open_output_file(data_dir: Path, script_id: str, run_id: int, path: str) -> 
     :func:`list_output_files`. Refused: absolute paths, ``.``/``..`` or empty components,
     backslashes, any symbolic link on the way and anything that is not a regular file.
     """
-    root = _checked_root(data_dir, script_id, run_id)
-    parts = _relative_parts(path)
-    if root is None or parts is None:
+    parts = path.split("/")
+    if not all(_is_name(part) for part in parts):
         return None
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-    folder_flags = flags | os.O_DIRECTORY
-    descriptors: list[int] = []
+    descriptor = _open_output_root(data_dir, script_id, run_id)
+    if descriptor is None:
+        return None
     try:
-        descriptors.append(os.open(root, folder_flags))
         for part in parts[:-1]:
-            descriptors.append(os.open(part, folder_flags, dir_fd=descriptors[-1]))
-        file_descriptor = os.open(parts[-1], flags, dir_fd=descriptors[-1])
+            child = os.open(part, _FOLDER_FLAGS, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        file_descriptor = os.open(parts[-1], _FILE_FLAGS, dir_fd=descriptor)
     except OSError:
         return None
     finally:
-        for descriptor in descriptors:
-            os.close(descriptor)
+        os.close(descriptor)
     if not stat.S_ISREG(os.fstat(file_descriptor).st_mode):
         os.close(file_descriptor)
         return None

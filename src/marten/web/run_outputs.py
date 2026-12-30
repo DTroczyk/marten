@@ -60,12 +60,16 @@ def content_disposition(path: str) -> str:
 
 
 async def _chunks(file: BinaryIO) -> AsyncIterator[bytes]:
-    """The content of ``file`` in pieces read in a worker thread; closes the file at the end."""
+    """The content of ``file`` in pieces read in a worker thread; closes the file at the end.
+
+    The file is closed without awaiting: a cancelled download (the client went away) would
+    cancel an awaited close too. Closing a file opened for reading does not block.
+    """
     try:
         while chunk := await asyncio.to_thread(file.read, DOWNLOAD_CHUNK_BYTES):
             yield chunk
     finally:
-        await asyncio.to_thread(file.close)
+        file.close()
 
 
 @router.get("/runs/{run_id}/output", name="run_output_download")
@@ -101,13 +105,14 @@ async def preview(request: Request, run_id: str) -> Response:
     except NoPreviewError as exc:
         no_preview = exc.reason.value
     finally:
-        await asyncio.to_thread(file.close)
+        file.close()
     hidden = False
     if text is not None:
         runs: RunService = request.app.state.runs
         masker = await runs.display_masker(run.script_id)
         hidden = masker is None
-        text = masker.mask(text) if masker is not None else None
+        # Masking up to 1 MiB of text takes a while: keep it off the event loop.
+        text = await asyncio.to_thread(masker.mask, text) if masker is not None else None
     registry: ManifestRegistry = request.app.state.manifests
     entry = registry.get(run.script_id)
     context = {

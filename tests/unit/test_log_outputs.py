@@ -206,3 +206,53 @@ def test_files_without_a_preview(data: bytes, path: str, reason: NoPreviewReason
     with pytest.raises(NoPreviewError) as caught:
         read_preview(io.BytesIO(data), path)
     assert caught.value.reason is reason
+
+
+def test_names_that_are_not_utf8_are_left_out(tmp_path: Path, folder: Path) -> None:
+    raw = os.fsencode(folder)
+    with open(raw + b"/\xff.txt", "wb") as file:
+        file.write(b"x")
+    os.mkdir(raw + b"/\xfe")
+    with open(raw + b"/\xfe/inside.txt", "wb") as file:
+        file.write(b"x")
+    (folder / "ok.txt").write_text("x")
+    assert [file.path for file in list_output_files(tmp_path, SCRIPT, RUN).files] == ["ok.txt"]
+    assert read(tmp_path, os.fsdecode(b"\xff.txt")) is None
+
+
+def test_the_first_files_by_path_are_listed(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(outputs, "MAX_LISTED_FILES", 3)
+    (folder / "z.txt").write_text("x")
+    (folder / "a").mkdir()
+    for index in range(4):
+        (folder / "a" / f"{index}.txt").write_text("x")
+    listing = list_output_files(tmp_path, SCRIPT, RUN)
+    assert [file.path for file in listing.files] == ["a/0.txt", "a/1.txt", "a/2.txt"]
+    assert listing.truncated
+
+
+def test_huge_trees_are_read_only_in_part(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(outputs, "MAX_VISITED_ENTRIES", 3)
+    for index in range(3):
+        (folder / f"empty-{index}").mkdir()
+    (folder / "late.txt").write_text("x")
+    listing = list_output_files(tmp_path, SCRIPT, RUN)
+    assert listing.truncated
+    assert len(listing.files) <= 1
+
+
+def test_deeply_nested_folders_are_not_listed(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(outputs, "MAX_DEPTH", 1)
+    (folder / "a" / "b").mkdir(parents=True)
+    (folder / "a" / "one.txt").write_text("x")
+    (folder / "a" / "b" / "two.txt").write_text("x")
+    listing = list_output_files(tmp_path, SCRIPT, RUN)
+    assert [file.path for file in listing.files] == ["a/one.txt"]
+    assert listing.truncated
+    assert read(tmp_path, "a/b/two.txt") == b"x"
