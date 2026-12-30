@@ -1,6 +1,6 @@
 [project]
 name = "marten"
-version = "0.2.0"
+version = "0.3.0"
 description = "Lightweight self-hosted web panel for running, scheduling and logging Python and shell scripts"
 readme = "README.md"
 license = "AGPL-3.0-only"

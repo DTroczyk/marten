@@ -270,7 +270,7 @@ The panel executes arbitrary code by design. It is protected by access control, 
 
 - Login.
 - Language switcher on every page, including the login page (§10).
-- The running version ("Marten 0.2.0") in the footer of every page for signed-in users; the login page and other pages for visitors who are not signed in do not show it.
+- The running version ("Marten 0.3.0") in the footer of every page for signed-in users; the login page and other pages for visitors who are not signed in do not show it.
 - Scripts: list with status of the last run, next scheduled run, "Run" button.
 - Script detail: description, parameter form, schedule, one-time run form (date/time), run history. Running and queued runs in the history have a small "Stop" button.
 - Runs: every run, newest first, filtered by script and status (query parameters, so filters work without JavaScript), paged by run id ("Older runs").

@@ -4,6 +4,15 @@ All notable changes to Marten are documented in this file. The format is based o
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
+Stop running and queued runs from the panel, and a recipes example that fetches recipes.
+
+When upgrading, note:
+
+- The database is migrated at startup to add the run status `stopped`; on SQLite this rebuilds the `runs` table. Back up `/data` (stop the container and copy the folder) before upgrading. A downgrade turns stopped runs into `interrupted`.
+- Event consumers (Seq queries, dashboards, alerts) see the new event `RunStopped` (Warning) when you stop a run ([#127](https://github.com/DTroczyk/marten/issues/127)).
+
 ### Added
 
 - A "Stop" button on the run page and next to running and queued runs on the script page stops a run, or takes a queued run out of the queue, after a confirmation; the page shows "Stopping…" until the run has ended. The process group is ended as on timeout, the run log says `marten: stopped from the panel`, and the run gets the new final status `stopped` and the new event `RunStopped` (Warning), not `RunFailed` or `RunTimedOut`. A database migration adds the status; downgrading turns stopped runs into `interrupted` ([#127](https://github.com/DTroczyk/marten/issues/127)).
@@ -122,7 +131,8 @@ The first release: a working panel for running scripts on one server.
 - **SQLite database** migrated automatically at startup with Alembic; on shutdown, runs that have ended finish deleting old runs before the database is closed.
 - **Container image** on GHCR (`ghcr.io/dtroczyk/marten:0.1.0`, `0.1`, `latest`), non-root with `PUID`/`PGID`, Docker secrets through `<NAME>_FILE`, a `/health` endpoint for health checks and `marten hash-password` to create the password hash ([ADR 0009](docs/adr/0009-image-distribution.md)). Installation: [README](README.md#installation).
 
-[Unreleased]: https://github.com/DTroczyk/marten/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/DTroczyk/marten/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/DTroczyk/marten/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/DTroczyk/marten/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/DTroczyk/marten/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/DTroczyk/marten/compare/v0.1.0...v0.1.1
