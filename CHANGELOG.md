@@ -4,6 +4,10 @@ All notable changes to Marten are documented in this file. The format is based o
 
 ## [Unreleased]
 
+### Changed
+
+- The recipes example now writes the recipes in the maintainer's format, the same Markdown that Google Docs exports: in Polish, a numbered heading, the ingredients as a table (name, household measure, grams) and the preparation as plain paragraphs. Ollama normalises every recipe; when it cannot, a recipe from schema.org data is kept as on the page with a note. A new `first_number` parameter sets the number of the first heading, and the list of sources ends the file ([#137](https://github.com/DTroczyk/marten/issues/137)).
+
 ## [0.3.0] - 2026-12-30
 
 Stop running and queued runs from the panel, and a recipes example that fetches recipes.
