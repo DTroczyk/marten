@@ -39,6 +39,24 @@ class StubbornExecutor(GatedExecutor):
         return ExecutionResult(exit_code=-15 if stopped else 0, stopped=stopped)
 
 
+class SlowShutdownExecutor(GatedExecutor):
+    """Like :class:`GatedExecutor`, but a run cancelled by the shutdown ends only once the
+    test sets ``shutdown_gate``, so the run stays active while the shutdown is in progress."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cancelled = asyncio.Event()
+        self.shutdown_gate = asyncio.Event()
+
+    async def run(self, request: ExecutionRequest, on_line: LineCallback) -> ExecutionResult:
+        try:
+            return await super().run(request, on_line)
+        except asyncio.CancelledError:
+            self.cancelled.set()
+            await self.shutdown_gate.wait()
+            raise
+
+
 def stop_path(run_id: int | str) -> str:
     return f"{PREFIX}/runs/{run_id}/stop"
 
@@ -172,12 +190,12 @@ async def test_stopping_a_queued_run_takes_it_out_of_the_queue(panel: Panel) -> 
     forms = stop_forms(script)
     assert len(forms) == 2
     [queued] = [form for form in forms if stop_path(second) in form]
-    assert 'hx-confirm="Remove this run from the queue?"' in queued
+    assert 'hx-confirm="Stop this run?"' in queued
     assert f'aria-label="Stop run #{second}"' in queued
     [running_form] = [form for form in forms if stop_path(first) in form]
     assert 'hx-confirm="Stop this run?"' in running_form
     page = (await panel.client.get(f"{PREFIX}/runs/{second}")).text
-    assert 'hx-confirm="Remove this run from the queue?"' in page
+    assert 'hx-confirm="Stop this run?"' in page
 
     response = await stop(panel, second)
     assert response.status_code == 303
@@ -265,6 +283,30 @@ async def test_stop_is_refused_during_shutdown(panel: Panel) -> None:
     assert (await load(panel, run_id)).status is RunStatus.INTERRUPTED
 
 
+async def test_stop_refused_while_shutting_down_does_not_follow_the_log(panel: Panel) -> None:
+    slow = SlowShutdownExecutor()
+    panel.use_gated_executor(slow)
+    run_id = await panel.runs.start_run("hello", RunTrigger.MANUAL, {})
+    await slow.wait_started(run_id)
+    csrf = await token(panel)
+    closing = asyncio.create_task(panel.runs.aclose())
+    await asyncio.wait_for(slow.cancelled.wait(), 5)
+    assert panel.runs.live_log(run_id) is not None
+
+    # The answer to a POST must not follow the live log, which reloads the page when the
+    # run ends (the browser would offer to send the stop again).
+    form = await panel.client.post(stop_path(run_id), data={"csrf_token": csrf})
+    assert form.status_code == 503
+    assert "The run was not stopped because Marten is shutting down" in form.text
+    assert "run-log.js" not in form.text
+    assert "data-stream-url" not in form.text
+    assert stop_forms(form.text) == []
+
+    slow.shutdown_gate.set()
+    await asyncio.wait_for(closing, 5)
+    assert (await load(panel, run_id)).status is RunStatus.INTERRUPTED
+
+
 async def test_run_list_has_no_stop_buttons(panel: Panel) -> None:
     gated = panel.use_gated_executor()
     run_id = await panel.runs.start_run("hello", RunTrigger.MANUAL, {})
@@ -289,7 +331,7 @@ async def test_stopping_in_polish(panel: Panel) -> None:
     assert 'hx-confirm="Zatrzymać to uruchomienie?"' in form
     assert ">Zatrzymaj</button>" in form
     script = (await panel.client.get(f"{PREFIX}/scripts/queue")).text
-    assert 'hx-confirm="Usunąć to uruchomienie z kolejki?"' in script
+    assert 'hx-confirm="Zatrzymać to uruchomienie?"' in script
     assert f'aria-label="Zatrzymaj uruchomienie #{second}"' in script
 
     assert (await stop(panel, first)).status_code == 303

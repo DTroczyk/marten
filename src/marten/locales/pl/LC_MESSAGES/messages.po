@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-30 18:42+0000\n"
+"POT-Creation-Date: 2026-12-30 18:57+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -403,10 +403,6 @@ msgid ""
 msgstr ""
 "Nie ma jeszcze skryptów. Dodaj do folderu skryptów folder z plikiem "
 "script.yaml."
-
-#: src/marten/web/templates/_stop_form.html
-msgid "Remove this run from the queue?"
-msgstr "Usunąć to uruchomienie z kolejki?"
 
 #: src/marten/web/templates/_stop_form.html
 msgid "Stop this run?"

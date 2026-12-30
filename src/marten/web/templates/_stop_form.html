@@ -7,7 +7,7 @@
 {% macro stop_form(run, compact=false) -%}
 {% set action = url_path('run_stop', run_id=run.id) %}
 <form method="post" action="{{ action }}" hx-post="{{ action }}"
-      hx-confirm="{% if run.status.value == 'queued' %}{{ _('Remove this run from the queue?') }}{% else %}{{ _('Stop this run?') }}{% endif %}"
+      hx-confirm="{{ _('Stop this run?') }}"
       class="stop-form{% if compact %} compact{% endif %}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <button type="submit" class="secondary{% if compact %} outline{% endif %}"

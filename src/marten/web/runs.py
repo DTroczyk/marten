@@ -174,7 +174,8 @@ async def _run_page(
     Local runs list their output files.
     """
     runs = _run_service(request)
-    live = runs.live_log(run.id) is not None
+    # A refused stop is the answer to a POST: it must not follow the log and reload itself.
+    live = not stop_refused and runs.live_log(run.id) is not None
     stopping = live and runs.is_stopping(run.id)
     log_text: str | None = ""
     if not live:
