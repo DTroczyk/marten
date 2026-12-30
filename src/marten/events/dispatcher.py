@@ -8,6 +8,7 @@ fails, so a slow or failing sink never delays the caller or the other sinks.
 import asyncio
 import contextlib
 import logging
+import threading
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -113,8 +114,9 @@ class _Channel:
     def _popleft(self) -> tuple[Event, int]:
         """Remove the oldest buffered event; return it with its size.
 
-        The size total restarts at zero whenever the buffer is empty, so it cannot drift
-        for long if an event is ever appended from another thread mid-update.
+        As a safeguard, the size total restarts at zero whenever the buffer is empty. The
+        buffer is only changed on the loop thread (see :meth:`EventDispatcher.emit`), so
+        correctness does not depend on this.
         """
         event = self.buffer.popleft()
         size = event_size(event)
@@ -162,6 +164,8 @@ class EventDispatcher:
         self._stopping = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
         self._closed = False
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_thread: int | None = None
 
     @property
     def enabled(self) -> bool:
@@ -169,18 +173,42 @@ class EventDispatcher:
         return bool(self._channels)
 
     def emit(self, event: Event) -> None:
-        """Queue ``event`` for every sink; never blocks and never raises."""
+        """Queue ``event`` for every sink; never blocks and never raises.
+
+        Safe to call from any thread once :meth:`start` has run: the event is masked in the
+        caller, and from a thread other than the loop's it is handed to the loop with
+        ``call_soon_threadsafe``, so the buffers are only touched on the loop thread. Such
+        events wait in the loop's ready queue, and the buffer limits apply to them only once
+        they reach the loop. An event emitted from another thread after the loop has closed
+        is dropped. Before :meth:`start` the event is buffered directly; call it from one
+        thread only then.
+        """
         if not self._channels or self._closed:
             return
         event = event.masked(self._masker)
         size = event_size(event)
+        loop = self._loop
+        if loop is None or threading.get_ident() == self._loop_thread:
+            self._buffer(event, size)
+            return
+        with contextlib.suppress(RuntimeError):  # the loop is closed; nothing would deliver it
+            loop.call_soon_threadsafe(self._buffer, event, size)
+
+    def _buffer(self, event: Event, size: int) -> None:
+        """Append ``event`` of ``size`` to every sink's buffer.
+
+        Not checked against ``_closed``: an event handed over just before :meth:`aclose`
+        runs before the delivery tasks wake up for their final delivery, so it is flushed.
+        """
         for channel in self._channels:
             channel.append(event, size, self._buffer_size, self._buffer_bytes)
 
     def start(self) -> None:
-        """Start one delivery task per sink."""
+        """Start one delivery task per sink and remember the loop for :meth:`emit`."""
         if self._tasks or self._closed:
             return
+        self._loop = asyncio.get_running_loop()
+        self._loop_thread = threading.get_ident()
         for channel in self._channels:
             name = f"event-sink-{channel.sink.name}"
             self._tasks.append(asyncio.create_task(self._deliver_forever(channel), name=name))
