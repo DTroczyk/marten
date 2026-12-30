@@ -720,13 +720,17 @@ async def test_failed_insert_of_a_queued_run_keeps_the_next_one_waiting(
     with patch.object(harness.service, "_record", failing_once):
         second = asyncio.create_task(harness.service.start_run("line", RunTrigger.MANUAL, {}))
         await asyncio.wait_for(entered.wait(), 5)
+        # What the third run waits for: the end of the second one, reserved before its insert.
+        second_ended = harness.service._last_run_ended["line"]
         third = await harness.service.start_run("line", RunTrigger.MANUAL, {})
         fail.set()
         with pytest.raises(OSError, match="database is locked"):
             await second
 
     # The third run waits for the first one, not for the second one that was never recorded.
+    assert not second_ended.done()
     await asyncio.sleep(0.1)
+    assert not second_ended.done()
     assert gated.order == [first]
     assert (await harness.row(third)).status is RunStatus.QUEUED
     assert (await finish(harness, gated, first)).status is RunStatus.SUCCEEDED
