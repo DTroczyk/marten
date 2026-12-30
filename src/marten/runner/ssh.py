@@ -10,10 +10,11 @@ user's login shell. It gets ``RUN_ID``, ``RUN_TRIGGER`` and the ``PARAM_*`` vari
 (spec §4). The command starts in its own process group through ``setsid`` (util-linux on
 the host). The new session reports its group id on stdout (a marker line the executor
 removes), and the wrapper kills what is left of the group when the command exits, so
-background processes end with the run like local ones. On timeout or shutdown the executor
-signals the group over a second channel of the same connection: SIGTERM, then SIGKILL
-after the grace period. It then checks that the group has ended: processes the SSH user
-may not signal (a command run through ``sudo``) survive, and the run log says so.
+background processes end with the run like local ones. On timeout, a stop request or
+shutdown the executor signals the group over a second channel of the same connection:
+SIGTERM, then SIGKILL after the grace period. It then checks that the group has ended:
+processes the SSH user may not signal (a command run through ``sudo``) survive, and the run
+log says so.
 
 Failing to connect (refused, unknown host key, rejected key) is a
 :class:`~marten.runner.errors.RunStartError`, recorded like a local start failure. Losing
@@ -32,12 +33,18 @@ import shlex
 import signal
 import uuid
 from collections.abc import Mapping
-from typing import Any, cast
+from typing import cast
 
 import asyncssh
 
 from marten.runner.errors import RunStartError
-from marten.runner.executor import ExecutionRequest, ExecutionResult, LineCallback
+from marten.runner.executor import (
+    Ending,
+    ExecutionRequest,
+    ExecutionResult,
+    LineCallback,
+    wait_for_exit,
+)
 from marten.runner.hosts import HostConfig
 from marten.runner.lines import MAX_LINE_BYTES, read_lines
 from marten.runner.local import CANCEL_GRACE, DRAIN_TIMEOUT, KILL_GRACE
@@ -58,6 +65,9 @@ GROUP_CHECK_INTERVAL = 0.2
 
 GROUP_CHECK_TIMEOUT = 5.0
 """Seconds to wait for that check, connection included, before giving up on it."""
+
+GROUP_REPORT_TIMEOUT = 5.0
+"""Seconds a command stopped right after its start gets to report its process group."""
 
 MAX_REASON_LENGTH = 200
 """Longest message from the host quoted in the warning about a group that is still running."""
@@ -232,6 +242,8 @@ class _GroupMarker:
         self._prefix = f"{marker} "
         self._on_line = on_line
         self.pgid: int | None = None
+        self.reported = asyncio.Event()
+        """Set once the group is known."""
 
     async def __call__(self, stream: Stream, text: str) -> None:
         if self.pgid is None and text.startswith(self._prefix):
@@ -239,6 +251,7 @@ class _GroupMarker:
             # Group 1 would be "every process of the user": never accept it.
             if _PGID_RE.fullmatch(value) and int(value) > 1:
                 self.pgid = int(value)
+                self.reported.set()
                 return
         await self._on_line(stream, text)
 
@@ -292,7 +305,7 @@ class SshExecutor:
         try:
             process = await self._start(connection, command)
             try:
-                return await self._follow(connection, process, marker, request.timeout, on_line)
+                return await self._follow(connection, process, marker, request, on_line)
             except (asyncssh.Error, OSError) as exc:
                 # A reset transport surfaces from the readers as a plain OSError.
                 await on_line("stderr", f"marten: lost the connection to {self._where}: {exc}")
@@ -381,10 +394,11 @@ class SshExecutor:
         connection: asyncssh.SSHClientConnection,
         process: _RemoteProcess,
         marker: str,
-        seconds: float,
+        request: ExecutionRequest,
         on_line: LineCallback,
     ) -> ExecutionResult:
-        """Stream the output, enforce the timeout and return how the command ended."""
+        """Stream the output, enforce the timeout, act on a stop request and return how the
+        command ended."""
         group = _GroupMarker(marker, on_line)
         limit = self._max_line_bytes
         readers = asyncio.gather(
@@ -393,8 +407,8 @@ class SshExecutor:
         )
         try:
             try:
-                timeout_exit_code = await self._wait(
-                    connection, process, group, readers, seconds, on_line
+                ending, terminated_exit_code = await self._wait(
+                    connection, process, group, readers, request, on_line
                 )
                 await self._drain(readers)
             except BaseException:
@@ -406,8 +420,12 @@ class SshExecutor:
             # Cancelled (shutdown), connection lost or an output callback failed.
             await self._terminate(connection, process, group.pgid, self._cancel_grace, on_line)
             raise
-        if timeout_exit_code is not None:
-            return ExecutionResult(exit_code=timeout_exit_code, timed_out=True)
+        if terminated_exit_code is not None:
+            return ExecutionResult(
+                exit_code=terminated_exit_code,
+                timed_out=ending is Ending.TIMED_OUT,
+                stopped=ending is Ending.STOPPED,
+            )
         exit_code = process.returncode
         if exit_code is None:
             await on_line(
@@ -423,33 +441,28 @@ class SshExecutor:
         process: _RemoteProcess,
         group: _GroupMarker,
         readers: _Readers,
-        seconds: float,
+        request: ExecutionRequest,
         on_line: LineCallback,
-    ) -> int | None:
-        """Wait for the command to exit; on timeout terminate it and return its exit code.
+    ) -> tuple[Ending, int | None]:
+        """Wait for the command to exit, terminating it on timeout or a stop request.
 
-        The exit code is the status the command reported (see :func:`recorded_exit_code`),
-        or the fallback of :meth:`_terminate` if none arrived. A failing output reader
-        raises its error at once instead of after the exit.
+        Returns why the wait ended and, if the command was terminated, its exit code: the
+        status the command reported (see :func:`recorded_exit_code`), or the fallback of
+        :meth:`_terminate` if none arrived. A failing output reader raises its error at once
+        (see :func:`wait_for_exit`).
         """
         exited = asyncio.create_task(process.exited.wait())
-        watched: set[asyncio.Future[Any]] = {exited, readers}
         try:
-            async with asyncio.timeout(seconds):
-                while not exited.done():
-                    done, _ = await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
-                    if readers in done:
-                        readers.result()  # raises the error of a failed reader
-                        watched.discard(readers)
-        except TimeoutError:
-            fallback = await self._terminate(
-                connection, process, group.pgid, self._kill_grace, on_line
-            )
-            status = process.returncode
-            return fallback if status is None else recorded_exit_code(status)
+            ending = await wait_for_exit(exited, readers, request.timeout, request.stop)
         finally:
             exited.cancel()
-        return None
+        if ending is Ending.EXITED:
+            return ending, None
+        if ending is Ending.STOPPED and group.pgid is None:
+            await self._await_group(process, group)
+        fallback = await self._terminate(connection, process, group.pgid, self._kill_grace, on_line)
+        status = process.returncode
+        return ending, fallback if status is None else recorded_exit_code(status)
 
     async def _terminate(
         self,
@@ -565,6 +578,26 @@ class SshExecutor:
                 f"marten: the command may still be running on {self._where}: could not "
                 f"stop process group {pgid} ({reason})",
             )
+
+    @staticmethod
+    async def _await_group(process: _RemoteProcess, group: _GroupMarker) -> None:
+        """Wait up to :data:`GROUP_REPORT_TIMEOUT` seconds for the command to report its
+        process group or exit.
+
+        A stop can come right after the start, before the group is known; without it the
+        command could not be signalled, only its channel closed.
+        """
+        waits = {
+            asyncio.create_task(group.reported.wait()),
+            asyncio.create_task(process.exited.wait()),
+        }
+        try:
+            await asyncio.wait(
+                waits, timeout=GROUP_REPORT_TIMEOUT, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            for task in waits:
+                task.cancel()
 
     @staticmethod
     async def _exits_within(process: _RemoteProcess, seconds: float) -> bool:

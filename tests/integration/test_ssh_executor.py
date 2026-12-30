@@ -298,3 +298,70 @@ async def test_a_command_that_survives_sigkill_is_reported(
     assert "could not stop process group" in warning
     assert "Operation not permitted" in warning
     assert "may still be running" in caplog.text
+
+
+async def run_and_stop(
+    host: HostConfig,
+    command: str,
+    *,
+    executor: SshExecutor | None = None,
+    stop_before_start: bool = False,
+) -> tuple[ExecutionResult, Collector]:
+    """Run ``command`` and request a stop once it has printed its first line (or before it
+    starts)."""
+    request = ExecutionRequest(Path("/scripts/x"), command, {}, timeout=60)
+    collector = Collector()
+    if stop_before_start:
+        request.stop.set()
+    task = asyncio.create_task((executor or fast(host)).run(request, collector))
+    if not stop_before_start:
+        await asyncio.wait_for(collector.first_line.wait(), 20)
+        request.stop.set()
+    result = await asyncio.wait_for(task, 30)
+    return result, collector
+
+
+async def test_stop_terminates_the_remote_process_group(host: HostConfig) -> None:
+    result, output = await run_and_stop(host, "sleep 300 & echo $!; sleep 300")
+    assert result == ExecutionResult(exit_code=-15, stopped=True)
+    [grandchild] = output.texts()
+    assert not marten_lines(output)
+    assert await remote_pid_is_gone(host, grandchild)
+
+
+async def test_stop_kills_processes_ignoring_sigterm_after_the_grace_period(
+    host: HostConfig,
+) -> None:
+    command = "trap '' TERM; sleep 300 & echo $!; sleep 300"
+    result, output = await run_and_stop(host, command, executor=fast(host, kill_grace=0.5))
+    assert result == ExecutionResult(exit_code=-9, stopped=True)
+    [grandchild] = output.texts()
+    assert not marten_lines(output)
+    assert await remote_pid_is_gone(host, grandchild)
+
+
+async def test_stopped_command_handling_sigterm_records_its_own_exit_status(
+    host: HostConfig,
+) -> None:
+    command = "trap 'echo stopping; exit 0' TERM; echo ready; sleep 300 & wait"
+    result, output = await run_and_stop(host, command)
+    assert result == ExecutionResult(exit_code=0, stopped=True)
+    assert output.texts() == ["ready", "stopping"]
+
+
+async def test_stop_right_at_the_start_still_signals_the_group(host: HostConfig) -> None:
+    # The stop comes before the command has reported its process group.
+    result, output = await run_and_stop(host, "sleep 300", stop_before_start=True)
+    assert result == ExecutionResult(exit_code=-15, stopped=True)
+    assert not marten_lines(output)
+
+
+async def test_a_stopped_command_that_survives_sigkill_is_reported(
+    host: HostConfig, caplog: pytest.LogCaptureFixture
+) -> None:
+    command = "echo started; exec sudo -n /usr/local/bin/ignore-term 30"
+    result, output = await run_and_stop(host, command, executor=fast(host, kill_grace=0.5))
+    assert result.stopped
+    [warning] = marten_lines(output)
+    assert "could not stop process group" in warning
+    assert "may still be running" in caplog.text

@@ -256,3 +256,59 @@ async def test_script_closing_its_output_early_still_runs_to_the_end(tmp_path: P
     result, output = await run_script(tmp_path, body)
     assert result == ExecutionResult(exit_code=5, timed_out=False)
     assert output.texts() == ["before"]
+
+
+async def run_and_stop(
+    tmp_path: Path, body: str, *, executor: LocalExecutor = FAST
+) -> tuple[ExecutionResult, Collector]:
+    """Run ``body`` and request a stop once it has printed its first line."""
+    script_dir = tmp_path / "script"
+    script_dir.mkdir(exist_ok=True)
+    (script_dir / "run.sh").write_text(body)
+    request = ExecutionRequest(script_dir, "run.sh", base_environment(tmp_path), timeout=60)
+    collector = Collector()
+    task = asyncio.create_task(executor.run(request, collector))
+    await asyncio.wait_for(collector.first_line.wait(), 10)
+    request.stop.set()
+    result = await asyncio.wait_for(task, 10)
+    return result, collector
+
+
+async def test_stop_terminates_the_whole_process_group(tmp_path: Path) -> None:
+    body = "sleep 300 &\necho $! > grandchild.pid\necho started\nsleep 300\n"
+    result, output = await run_and_stop(tmp_path, body)
+    assert result == ExecutionResult(exit_code=-15, stopped=True)
+    assert output.texts() == ["started"]
+    grandchild = int((tmp_path / "script" / "grandchild.pid").read_text())
+    assert await wait_until_dead(grandchild)
+
+
+async def test_stop_kills_processes_ignoring_sigterm_after_the_grace_period(
+    tmp_path: Path,
+) -> None:
+    body = "trap '' TERM\nsleep 300 &\necho $! > grandchild.pid\necho started\nsleep 300\n"
+    result, _ = await run_and_stop(tmp_path, body, executor=LocalExecutor(kill_grace=0.5))
+    assert result == ExecutionResult(exit_code=-9, stopped=True)
+    grandchild = int((tmp_path / "script" / "grandchild.pid").read_text())
+    assert await wait_until_dead(grandchild)
+
+
+async def test_stopped_script_handling_sigterm_records_its_own_exit_status(
+    tmp_path: Path,
+) -> None:
+    body = "trap 'echo stopping; exit 0' TERM\necho ready\nsleep 300 &\nwait\n"
+    result, output = await run_and_stop(tmp_path, body)
+    assert result == ExecutionResult(exit_code=0, stopped=True)
+    assert output.texts() == ["ready", "stopping"]
+
+
+async def test_stop_requested_before_the_start_ends_the_process_at_once(tmp_path: Path) -> None:
+    script_dir = tmp_path / "script"
+    script_dir.mkdir()
+    (script_dir / "run.sh").write_text("sleep 300\n")
+    request = ExecutionRequest(script_dir, "run.sh", base_environment(tmp_path), timeout=60)
+    request.stop.set()
+    result = await asyncio.wait_for(FAST.run(request, Collector()), 10)
+    assert result.stopped
+    assert not result.timed_out
+    assert result.exit_code < 0
