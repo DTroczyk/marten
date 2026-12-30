@@ -28,6 +28,7 @@ class EventType(StrEnum):
     RUN_FAILED = "RunFailed"
     RUN_TIMED_OUT = "RunTimedOut"
     RUN_SKIPPED = "RunSkipped"
+    RUN_STOPPED = "RunStopped"
     APP_ERROR = "AppError"
     LOGIN_FAILED = "LoginFailed"
 
@@ -201,6 +202,30 @@ def run_timed_out(
         EventType.RUN_TIMED_OUT,
         EventLevel.ERROR,
         "Run {RunId} of {Script} timed out after {DurationMs} ms",
+        script=script,
+        run_id=run_id,
+        trigger=trigger,
+        target=target,
+        timestamp=timestamp,
+        DurationMs=duration_ms,
+    )
+
+
+def run_stopped(
+    *,
+    script: str,
+    run_id: int,
+    trigger: str,
+    target: str,
+    duration_ms: int,
+    timestamp: datetime | None = None,
+) -> Event:
+    """``RunStopped``: the run was stopped from the panel, or taken out of the queue
+    (``DurationMs`` 0, ADR 0011)."""
+    return _event(
+        EventType.RUN_STOPPED,
+        EventLevel.WARNING,
+        "Run {RunId} of {Script} stopped after {DurationMs} ms",
         script=script,
         run_id=run_id,
         trigger=trigger,

@@ -1,6 +1,6 @@
 # Event sinks
 
-Marten emits its own events for runs and for the app itself (run started, output lines, finished, failed, timed out, skipped, app errors, failed logins). **Event sinks** deliver these events to a central logging system. Central logging is optional: with `EVENT_SINKS` empty (the default) no events leave the app, and the per-run logs in the panel work the same either way.
+Marten emits its own events for runs and for the app itself (run started, output lines, finished, failed, timed out, stopped, skipped, app errors, failed logins). **Event sinks** deliver these events to a central logging system. Central logging is optional: with `EVENT_SINKS` empty (the default) no events leave the app, and the per-run logs in the panel work the same either way.
 
 The event names, levels, message templates and properties are a public contract, described in [spec §5](spec.md#5-logs-and-event-sinks). Changing them needs an ADR. The design is in [ADR 0007](adr/0007-pluggable-event-sinks.md).
 
