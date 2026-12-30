@@ -10,15 +10,20 @@ Each link is processed in turn:
 2. The recipe is read from the page's schema.org ``Recipe`` JSON-LD. Pages without it are
    reduced to their visible text, which Ollama turns into the same structured data
    (prompt in ``prompts/extract.md``).
-3. The recipe is rendered as Markdown (see ``render_recipe``).
+3. Ollama normalises the recipe (prompt in ``prompts/format.md``): Polish title,
+   ingredients as name, household measure and grams, preparation as a few paragraphs.
+   When that fails, a recipe from JSON-LD is kept as it is on the page, with a note.
+4. The code renders the recipe in the maintainer's Google Docs layout (see
+   ``render_recipe``), the same Markdown that Google Docs' "Download as Markdown" writes.
 
 All recipes go to ``recipes.md`` in ``RUN_OUTPUT_DIR`` (the run page shows it with a "Copy"
-button) and to stdout. A link that fails is logged on stderr and leaves a short note in the
-output; the run fails only when no recipe was produced.
+button) and to stdout, followed by the notes for links that failed and the list of sources.
+The run fails only when no recipe was produced.
 
 Environment: ``PARAM_LINKS`` (one URL per line), ``PARAM_MODEL`` (Ollama model, optional),
-``OLLAMA_URL`` (script secret, base URL of the Ollama API) and ``RUN_OUTPUT_DIR``.
-Only the standard library is used.
+``PARAM_FIRST_NUMBER`` (number of the first recipe's heading, optional), ``OLLAMA_URL``
+(script secret, base URL of the Ollama API) and ``RUN_OUTPUT_DIR``.
+Only the standard library is used. The recipe text and the notes are in Polish.
 """
 
 from __future__ import annotations
@@ -26,12 +31,13 @@ from __future__ import annotations
 import html
 import http.client
 import json
+import math
 import os
 import re
 import sys
 import urllib.error
 import urllib.request
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from email.message import Message
 from html.parser import HTMLParser
 from pathlib import Path
@@ -41,13 +47,10 @@ from urllib.parse import urljoin, urlsplit
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 EXTRACT_PROMPT = PROMPTS_DIR / "extract.md"
 FORMAT_PROMPT = PROMPTS_DIR / "format.md"
-# While prompts/format.md contains this marker, the output format is not decided yet and
-# recipes are rendered with the neutral interim format of ``render_interim``.
-FORMAT_PENDING_MARKER = "TODO(#137)"
 
 OUTPUT_FILE = "recipes.md"
-RECIPE_SEPARATOR = "\n\n---\n\n"
 DEFAULT_MODEL = "qwen3:4b-instruct"
+DEFAULT_FIRST_NUMBER = 1
 
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -63,7 +66,7 @@ MAX_PAGE_TEXT = 20000  # characters of visible page text sent to Ollama
 
 
 class RecipeError(Exception):
-    """A link could not be turned into a recipe; the message is shown to the user."""
+    """A link could not be turned into a recipe; the message (Polish) is shown to the user."""
 
 
 @dataclass
@@ -76,17 +79,31 @@ class InstructionGroup:
 
 @dataclass
 class Recipe:
-    """The structured data of one recipe, independent of the output format."""
+    """A recipe as found on the page, in the page's language."""
 
     title: str
     url: str
-    description: str | None = None
-    recipe_yield: str | None = None
-    prep_time: str | None = None
-    cook_time: str | None = None
-    total_time: str | None = None
     ingredients: list[str] = field(default_factory=list)
     instructions: list[InstructionGroup] = field(default_factory=list)
+
+
+@dataclass
+class Ingredient:
+    """One row of the ingredients table: name, household measure and weight in grams."""
+
+    name: str
+    measure: str = ""
+    grams: float | None = None
+
+
+@dataclass
+class FormattedRecipe:
+    """A recipe ready for rendering: ingredient groups and preparation paragraphs."""
+
+    title: str
+    url: str
+    groups: list[list[Ingredient]] = field(default_factory=list)
+    paragraphs: list[str] = field(default_factory=list)
 
 
 # --- Input ---------------------------------------------------------------------------------
@@ -100,6 +117,20 @@ def parse_links(raw: str) -> list[str]:
         if link and link not in links:
             links.append(link)
     return links
+
+
+def parse_first_number(raw: str) -> int:
+    """The number of the first heading: a whole number of at least 1, default 1."""
+    text = raw.strip()
+    if not text:
+        return DEFAULT_FIRST_NUMBER
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not value.is_integer() or value < 1:
+        raise ValueError(f"first_number must be a whole number of at least 1, not {text!r}")
+    return int(value)
 
 
 # --- Fetching ------------------------------------------------------------------------------
@@ -119,7 +150,7 @@ class HttpOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
         target = headers.get("location") or headers.get("uri") or ""
         if not is_http(urljoin(req.full_url, target)):
             fp.close()
-            raise RecipeError("redirected to a link that is not http(s)")
+            raise RecipeError("przekierowanie na link, który nie jest http(s)")
         return super().http_error_302(req, fp, code, msg, headers)
 
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
@@ -128,7 +159,7 @@ class HttpOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
 def fetch_page(url: str) -> str:
     """Download ``url`` and return its HTML as text (at most ``MAX_PAGE_BYTES`` of it)."""
     if not is_http(url):
-        raise RecipeError("not an http(s) link")
+        raise RecipeError("to nie jest link http(s)")
     request = urllib.request.Request(  # noqa: S310 - scheme checked above
         url,
         headers={
@@ -142,17 +173,17 @@ def fetch_page(url: str) -> str:
         # The scheme is checked above and on every redirect, and again on the final URL.
         with opener.open(request, timeout=FETCH_TIMEOUT) as response:
             if not is_http(response.geturl()):
-                raise RecipeError("redirected to a link that is not http(s)")
+                raise RecipeError("przekierowanie na link, który nie jest http(s)")
             body: bytes = response.read(MAX_PAGE_BYTES)
             headers: Message = response.headers
     except urllib.error.HTTPError as error:
         raise RecipeError(f"HTTP {error.code} {error.reason}") from error
     except urllib.error.URLError as error:
-        raise RecipeError(f"could not connect: {error.reason}") from error
+        raise RecipeError(f"brak połączenia: {error.reason}") from error
     except TimeoutError as error:
-        raise RecipeError(f"no answer within {FETCH_TIMEOUT} s") from error
+        raise RecipeError(f"brak odpowiedzi w ciągu {FETCH_TIMEOUT} s") from error
     except (OSError, http.client.HTTPException) as error:
-        raise RecipeError(f"download failed: {error}") from error
+        raise RecipeError(f"pobieranie nie powiodło się: {error}") from error
     return decode_page(body, headers.get_content_charset())
 
 
@@ -278,15 +309,10 @@ def recipe_from_json_ld(node: dict[str, Any], url: str) -> Recipe:
     """Turn a schema.org ``Recipe`` object into a ``Recipe``."""
     title = first_text(node.get("name"))
     if not title:
-        raise RecipeError("the recipe on the page has no name")
+        raise RecipeError("przepis na stronie nie ma nazwy")
     return Recipe(
         title=title,
         url=url,
-        description=clean_text(node.get("description")) or None,
-        recipe_yield=parse_yield(node.get("recipeYield")),
-        prep_time=format_duration(node.get("prepTime")),
-        cook_time=format_duration(node.get("cookTime")),
-        total_time=format_duration(node.get("totalTime")),
         ingredients=[
             text for item in as_list(node.get("recipeIngredient")) if (text := clean_text(item))
         ],
@@ -329,51 +355,6 @@ def collect_steps(value: Any) -> list[str]:
     return steps
 
 
-def parse_yield(value: Any) -> str | None:
-    """Read ``recipeYield``: a number, a text, a ``QuantitativeValue`` or a list of them.
-
-    From a list, the longest text wins (``["4", "4 servings"]`` gives ``4 servings``).
-    """
-    candidates = [
-        clean_text(f"{item.get('value', '')} {item.get('unitText', '')}")
-        if isinstance(item, dict) and "value" in item
-        else clean_text(item)
-        for item in as_list(value)
-    ]
-    candidates = [text for text in candidates if text]
-    return max(candidates, key=len) if candidates else None
-
-
-DURATION = re.compile(
-    r"^P(?:(?P<days>\d+(?:\.\d+)?)D)?"
-    r"(?:T(?:(?P<hours>\d+(?:\.\d+)?)H)?(?:(?P<minutes>\d+(?:\.\d+)?)M)?"
-    r"(?:(?P<seconds>\d+(?:\.\d+)?)S)?)?$",
-    re.IGNORECASE,
-)
-
-
-def parse_duration_minutes(value: Any) -> int | None:
-    """Return the length of an ISO 8601 duration (``PT1H30M``) in whole minutes."""
-    if not isinstance(value, str):
-        return None
-    match = DURATION.match(value.strip())
-    if not match or not any(match.groupdict().values()):
-        return None
-    parts = {key: float(number or 0) for key, number in match.groupdict().items()}
-    total = parts["days"] * 1440 + parts["hours"] * 60 + parts["minutes"] + parts["seconds"] / 60
-    return round(total)
-
-
-def format_duration(value: Any) -> str | None:
-    """Render an ISO 8601 duration as ``1 h 30 min``; None when missing, invalid or zero."""
-    minutes = parse_duration_minutes(value)
-    if not minutes:
-        return None
-    hours, rest = divmod(minutes, 60)
-    parts = ([f"{hours} h"] if hours else []) + ([f"{rest} min"] if rest else [])
-    return " ".join(parts)
-
-
 # --- Text helpers --------------------------------------------------------------------------
 
 TAG = re.compile(r"<[^>]+>")
@@ -395,15 +376,6 @@ def split_lines(value: str) -> list[str]:
 def first_text(value: Any) -> str:
     """The first non-empty text of a value that may be a list (e.g. several ``name``s)."""
     return next((text for item in as_list(value) if (text := clean_text(item))), "")
-
-
-CODE_FENCE = re.compile(r"^```[\w-]*[ \t]*\n(?P<body>.*?)\n```$", re.DOTALL)
-
-
-def strip_code_fence(text: str) -> str:
-    """Remove one code fence around the whole of ``text`` (models like to add one)."""
-    match = CODE_FENCE.match(text.strip())
-    return match.group("body").strip() if match else text.strip()
 
 
 def clean_text(value: Any) -> str:
@@ -429,12 +401,15 @@ class Ollama:
         self.base_url = (base_url or "").strip().rstrip("/")
         self.model = model
 
-    def chat(self, system: str, user: str, response_format: Any = None) -> str:
-        """Send one system and one user message; return the model's answer text."""
+    def chat(self, system: str, user: str, response_format: Any) -> str:
+        """Send one system and one user message; return the model's answer text.
+
+        ``response_format`` is the JSON schema that the answer must follow.
+        """
         if not self.base_url:
-            raise RecipeError("Ollama is needed but the OLLAMA_URL secret is not set")
+            raise RecipeError("potrzebna jest Ollama, a sekret OLLAMA_URL nie jest ustawiony")
         if urlsplit(self.base_url).scheme not in ("http", "https"):
-            raise RecipeError("the OLLAMA_URL secret is not an http(s) URL")
+            raise RecipeError("sekret OLLAMA_URL nie jest adresem http(s)")
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": [
@@ -442,10 +417,9 @@ class Ollama:
                 {"role": "user", "content": user},
             ],
             "stream": False,
+            "format": response_format,
             "options": {"temperature": 0, "num_ctx": OLLAMA_CONTEXT},
         }
-        if response_format is not None:
-            payload["format"] = response_format
         request = urllib.request.Request(  # noqa: S310 - scheme checked above
             f"{self.base_url}/api/chat",
             data=json.dumps(payload).encode("utf-8"),
@@ -458,20 +432,28 @@ class Ollama:
                 answer = json.loads(response.read())
         except urllib.error.HTTPError as error:
             detail = error.read(500).decode("utf-8", errors="replace").strip()
-            raise RecipeError(f"Ollama answered HTTP {error.code}: {detail}") from error
+            raise RecipeError(f"Ollama odpowiedziała HTTP {error.code}: {detail}") from error
         except urllib.error.URLError as error:
-            raise RecipeError(f"Ollama is not reachable: {error.reason}") from error
+            raise RecipeError(f"Ollama jest niedostępna: {error.reason}") from error
         except TimeoutError as error:
-            raise RecipeError(f"Ollama gave no answer within {OLLAMA_TIMEOUT} s") from error
+            raise RecipeError(f"Ollama nie odpowiedziała w ciągu {OLLAMA_TIMEOUT} s") from error
         except (OSError, http.client.HTTPException) as error:
-            raise RecipeError(f"Ollama connection failed: {type(error).__name__}") from error
+            raise RecipeError(f"błąd połączenia z Ollamą: {type(error).__name__}") from error
         except json.JSONDecodeError as error:
-            raise RecipeError("Ollama sent an answer that is not JSON") from error
+            raise RecipeError("odpowiedź Ollamy nie jest w formacie JSON") from error
         message = answer.get("message") if isinstance(answer, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, str) or not content.strip():
-            raise RecipeError("Ollama sent an empty answer")
+            raise RecipeError("Ollama zwróciła pustą odpowiedź")
         return content.strip()
+
+    def chat_json(self, system: str, user: str, response_format: Any) -> Any:
+        """Like ``chat``, but return the answer parsed as JSON."""
+        answer = self.chat(system, user, response_format)
+        try:
+            return json.loads(answer)
+        except json.JSONDecodeError as error:
+            raise RecipeError("Ollama nie zwróciła poprawnego JSON-a") from error
 
 
 EXTRACT_SCHEMA: dict[str, Any] = {
@@ -479,11 +461,6 @@ EXTRACT_SCHEMA: dict[str, Any] = {
     "properties": {
         "found": {"type": "boolean"},
         "title": {"type": "string"},
-        "description": {"type": "string"},
-        "recipe_yield": {"type": "string"},
-        "prep_time": {"type": "string"},
-        "cook_time": {"type": "string"},
-        "total_time": {"type": "string"},
         "ingredients": {"type": "array", "items": {"type": "string"}},
         "steps": {"type": "array", "items": {"type": "string"}},
     },
@@ -494,89 +471,242 @@ EXTRACT_SCHEMA: dict[str, Any] = {
 def recipe_from_page_text(text: str, url: str, ollama: Ollama) -> Recipe:
     """Ask Ollama to extract the recipe from a page's visible text."""
     if not text:
-        raise RecipeError("the page has no text")
+        raise RecipeError("strona nie ma tekstu")
     prompt = EXTRACT_PROMPT.read_text(encoding="utf-8")
-    answer = ollama.chat(prompt, f"URL: {url}\n\n{text}", response_format=EXTRACT_SCHEMA)
-    try:
-        data = json.loads(answer)
-    except json.JSONDecodeError as error:
-        raise RecipeError("Ollama did not return the recipe as JSON") from error
+    data = ollama.chat_json(prompt, f"URL: {url}\n\n{text}", EXTRACT_SCHEMA)
     return recipe_from_extracted(data, url)
 
 
 def recipe_from_extracted(data: Any, url: str) -> Recipe:
     """Turn the JSON that Ollama extracted (``EXTRACT_SCHEMA``) into a ``Recipe``."""
     if not isinstance(data, dict) or not data.get("found"):
-        raise RecipeError("no recipe found on the page")
+        raise RecipeError("na stronie nie znaleziono przepisu")
     title = clean_text(data.get("title"))
     ingredients = [text for item in as_list(data.get("ingredients")) if (text := clean_text(item))]
     steps = [text for item in as_list(data.get("steps")) if (text := clean_text(item))]
     if not title or not (ingredients or steps):
-        raise RecipeError("no recipe found on the page")
+        raise RecipeError("na stronie nie znaleziono przepisu")
     return Recipe(
         title=title,
         url=url,
-        description=clean_text(data.get("description")) or None,
-        recipe_yield=clean_text(data.get("recipe_yield")) or None,
-        prep_time=clean_text(data.get("prep_time")) or None,
-        cook_time=clean_text(data.get("cook_time")) or None,
-        total_time=clean_text(data.get("total_time")) or None,
         ingredients=ingredients,
         instructions=[InstructionGroup(name=None, steps=steps)] if steps else [],
     )
 
 
-# --- Output --------------------------------------------------------------------------------
+# --- Normalisation -------------------------------------------------------------------------
+
+FORMAT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "ingredient_groups": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "measure": {"type": "string"},
+                                "grams": {"type": ["number", "null"]},
+                            },
+                            "required": ["name", "measure", "grams"],
+                        },
+                    }
+                },
+                "required": ["items"],
+            },
+        },
+        "paragraphs": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["title", "ingredient_groups", "paragraphs"],
+}
 
 
-def format_is_pending(format_prompt: str) -> bool:
-    """True while ``prompts/format.md`` still waits for the maintainer's format."""
-    return FORMAT_PENDING_MARKER in format_prompt
+def recipe_for_model(recipe: Recipe) -> str:
+    """The recipe as the JSON user message of the normalisation prompt."""
+    data = {
+        "title": recipe.title,
+        "ingredients": recipe.ingredients,
+        "instructions": [
+            {"name": group.name, "steps": group.steps} for group in recipe.instructions
+        ],
+    }
+    return json.dumps(data, ensure_ascii=False, indent=2)
 
 
-def render_recipe(recipe: Recipe, ollama: Ollama) -> str:
-    """Render one recipe as Markdown.
+def normalise_recipe(recipe: Recipe, ollama: Ollama) -> FormattedRecipe:
+    """Ask Ollama to normalise ``recipe`` (``prompts/format.md``) and check its answer."""
+    prompt = FORMAT_PROMPT.read_text(encoding="utf-8")
+    data = ollama.chat_json(prompt, recipe_for_model(recipe), FORMAT_SCHEMA)
+    return formatted_from_model(data, recipe.url)
 
-    This is the one place where the output format is chosen. While ``prompts/format.md``
-    contains ``FORMAT_PENDING_MARKER``, the neutral interim format of ``render_interim`` is
-    used and Ollama is not called. Once the format is described there and the marker is
-    removed, Ollama formats (and translates) every recipe following that file.
+
+def invalid_answer(reason: str) -> RecipeError:
+    """The error for an answer of the model that does not follow ``FORMAT_SCHEMA``."""
+    return RecipeError(f"Ollama zwróciła niepoprawne dane ({reason})")
+
+
+def model_text(value: Any, what: str) -> str:
+    """A text field of the model's answer, cleaned; anything but text is invalid."""
+    if not isinstance(value, str):
+        raise invalid_answer(f"{what} nie jest tekstem")
+    return clean_text(value)
+
+
+def model_grams(value: Any) -> float | None:
+    """The ``grams`` field: a positive finite number, or None for unknown (also 0)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise invalid_answer("gramy nie są liczbą")
+    if not math.isfinite(value) or value < 0:
+        raise invalid_answer("gramy poza zakresem")
+    return float(value) or None
+
+
+def model_list(value: Any, what: str) -> list[Any]:
+    """A list field of the model's answer; anything but a list is invalid."""
+    if not isinstance(value, list):
+        raise invalid_answer(f"{what} nie jest listą")
+    return value
+
+
+def formatted_from_model(data: Any, url: str) -> FormattedRecipe:
+    """Check the model's answer strictly against ``FORMAT_SCHEMA`` and turn it into a recipe.
+
+    Empty names, groups and paragraphs are dropped; a wrong type anywhere is an error, and
+    so is an answer without a title or without any ingredient and paragraph.
     """
-    format_prompt = FORMAT_PROMPT.read_text(encoding="utf-8")
-    if format_is_pending(format_prompt):
-        return render_interim(recipe)
-    recipe_json = json.dumps(asdict(recipe), ensure_ascii=False, indent=2)
-    return strip_code_fence(ollama.chat(format_prompt, recipe_json))
-
-
-def render_interim(recipe: Recipe) -> str:
-    """The neutral interim format: the extracted data as plain Markdown."""
-    lines = [f"# {recipe.title}", "", f"Source: <{recipe.url}>"]
-    facts = [
-        ("Servings", recipe.recipe_yield),
-        ("Preparation", recipe.prep_time),
-        ("Cooking", recipe.cook_time),
-        ("Total time", recipe.total_time),
+    if not isinstance(data, dict):
+        raise invalid_answer("odpowiedź nie jest obiektem")
+    title = model_text(data.get("title"), "tytuł")
+    if not title:
+        raise invalid_answer("brak tytułu")
+    groups: list[list[Ingredient]] = []
+    for group in model_list(data.get("ingredient_groups"), "grupy składników"):
+        if not isinstance(group, dict):
+            raise invalid_answer("grupa składników nie jest obiektem")
+        items: list[Ingredient] = []
+        for item in model_list(group.get("items"), "składniki"):
+            if not isinstance(item, dict):
+                raise invalid_answer("składnik nie jest obiektem")
+            name = model_text(item.get("name"), "nazwa składnika")
+            measure = model_text(item.get("measure", ""), "miara składnika")
+            grams = model_grams(item.get("grams"))
+            if name:
+                items.append(Ingredient(name=name, measure=measure, grams=grams))
+        if items:
+            groups.append(items)
+    paragraphs = [
+        text
+        for paragraph in model_list(data.get("paragraphs"), "akapity")
+        if (text := model_text(paragraph, "akapit"))
     ]
-    details = " · ".join(f"{label}: {value}" for label, value in facts if value)
-    if details:
-        lines += ["", details]
-    if recipe.description:
-        lines += ["", recipe.description]
-    if recipe.ingredients:
-        lines += ["", "## Ingredients", ""] + [f"- {item}" for item in recipe.ingredients]
-    if recipe.instructions:
-        lines += ["", "## Steps"]
-        for group in recipe.instructions:
-            if group.name:
-                lines += ["", f"### {group.name}"]
-            lines += [""] + [f"{number}. {step}" for number, step in enumerate(group.steps, 1)]
-    return "\n".join(lines)
+    if not (groups or paragraphs):
+        raise invalid_answer("brak składników i przygotowania")
+    return FormattedRecipe(title=title, url=url, groups=groups, paragraphs=paragraphs)
+
+
+def plain_recipe(recipe: Recipe) -> FormattedRecipe:
+    """The recipe as found on the page, without Ollama: one row and one paragraph per line.
+
+    Each ingredient line goes whole into the name column. A named instruction section
+    gets its name as a paragraph of its own before its steps.
+    """
+    paragraphs: list[str] = []
+    for group in recipe.instructions:
+        if group.name:
+            paragraphs.append(f"{group.name}:")
+        paragraphs.extend(group.steps)
+    groups = [[Ingredient(name=text) for text in recipe.ingredients]] if recipe.ingredients else []
+    return FormattedRecipe(title=recipe.title, url=recipe.url, groups=groups, paragraphs=paragraphs)
+
+
+# --- Output --------------------------------------------------------------------------------
+#
+# The layout is the one Google Docs writes with "Download as Markdown" for the maintainer's
+# recipe document, so that the output pastes back into it faithfully:
+#
+#     5. # **Tofu zmieniające życie**
+#
+#     | Tofu naturalne | 2 kostki | 360g |
+#     | :---- | :---- | ----: |
+#     | Mąka ziemniaczana | 3 łyżki |  |
+#
+#     Tofu pokroić w kostkę ...
+#
+#     ---
+#
+# The first ingredient is the table's header row; an empty row separates ingredient groups.
+
+ALIGNMENT_ROW = "| :---- | :---- | ----: |"
+EMPTY_ROW = "|  |  |  |"
+SEPARATOR = "---"
+
+
+def format_grams(grams: float | None) -> str:
+    """Grams as the maintainer writes them: ``360g``, ``12,5g``; empty when unknown."""
+    if grams is None:
+        return ""
+    return f"{grams:.1f}".removesuffix(".0").replace(".", ",") + "g"
+
+
+def table_cell(text: str) -> str:
+    """A table cell's text with ``|`` escaped (line breaks are already collapsed)."""
+    return text.replace("|", "\\|")
+
+
+def table_row(cells: list[str]) -> str:
+    """One Markdown table row; an empty cell is written as two spaces, like Google does."""
+    return "| " + " | ".join(table_cell(cell) for cell in cells) + " |"
+
+
+def render_table(groups: list[list[Ingredient]]) -> list[str]:
+    """The ingredients table: first ingredient as the header, empty rows between groups."""
+    rows: list[str] = []
+    for index, group in enumerate(groups):
+        if index:
+            rows.append(EMPTY_ROW)
+        rows += [table_row([item.name, item.measure, format_grams(item.grams)]) for item in group]
+    if not rows:
+        return []
+    return [rows[0], ALIGNMENT_ROW, *rows[1:]]
+
+
+def render_recipe(recipe: FormattedRecipe, number: int) -> str:
+    """One recipe: numbered heading, ingredients table, paragraphs, then ``---``."""
+    blocks = [f"{number}. # **{recipe.title}**"]
+    table = render_table(recipe.groups)
+    if table:
+        blocks.append("\n".join(table))
+    blocks += recipe.paragraphs
+    blocks.append(SEPARATOR)
+    return "\n\n".join(blocks)
 
 
 def render_failure(url: str, reason: str) -> str:
-    """The short note left in the output for a link that produced no recipe."""
-    return f"> **Not processed:** <{url}> ({reason})"
+    """The note for a link that produced no recipe."""
+    return f"> Nie udało się przetworzyć: <{url}> ({reason})"
+
+
+def render_unnormalised(url: str, reason: str) -> str:
+    """The note for a recipe kept as it is on the page because Ollama could not normalise it."""
+    return f"> Przepis bez obróbki (oryginalny język i miary): <{url}> ({reason})"
+
+
+def render_document(recipes: list[FormattedRecipe], notes: list[str], first_number: int) -> str:
+    """The whole ``recipes.md``: the recipes, then the notes, then the list of sources."""
+    blocks = [render_recipe(recipe, number) for number, recipe in enumerate(recipes, first_number)]
+    blocks += notes
+    if recipes:
+        sources = "\n".join(f"- {recipe.title} — <{recipe.url}>" for recipe in recipes)
+        blocks.append(f"**Źródła**\n\n{sources}")
+    return "\n\n".join(blocks) + "\n"
 
 
 # --- Main ----------------------------------------------------------------------------------
@@ -605,15 +735,20 @@ def json_ld_recipe(parser: PageParser, url: str) -> Recipe | None:
     return recipe
 
 
-def process_link(url: str, ollama: Ollama) -> str:
-    """Fetch one link and return its recipe rendered as Markdown."""
+def process_link(url: str, ollama: Ollama) -> tuple[FormattedRecipe, str | None]:
+    """Fetch one link and return its recipe, plus a note when it could not be normalised."""
     parser = parse_page(fetch_page(url))
     recipe = json_ld_recipe(parser, url)
     if recipe is None:
         log("  asking Ollama to extract the recipe from the page text")
         recipe = recipe_from_page_text(page_text_for_model(parser), url, ollama)
     log(f"  recipe: {recipe.title}")
-    return render_recipe(recipe, ollama)
+    log("  asking Ollama to normalise the recipe")
+    try:
+        return normalise_recipe(recipe, ollama), None
+    except RecipeError as error:
+        log(f"  not normalised, kept as on the page: {error}")
+        return plain_recipe(recipe), render_unnormalised(url, str(error))
 
 
 def main() -> int:
@@ -622,28 +757,37 @@ def main() -> int:
     if not links:
         log("No links given.")
         return 1
+    try:
+        first_number = parse_first_number(os.environ.get("PARAM_FIRST_NUMBER", ""))
+    except ValueError as error:
+        log(str(error))
+        return 1
     model = os.environ.get("PARAM_MODEL", "").strip() or DEFAULT_MODEL
     ollama = Ollama(os.environ.get("OLLAMA_URL"), model)
 
-    sections: list[str] = []
-    produced = 0
-    for number, url in enumerate(links, 1):
-        log(f"[{number}/{len(links)}] {url}")
+    produced: list[FormattedRecipe] = []
+    notes: list[str] = []
+    for index, url in enumerate(links, 1):
+        log(f"[{index}/{len(links)}] {url}")
         try:
-            sections.append(process_link(url, ollama))
-            produced += 1
+            recipe, note = process_link(url, ollama)
         except RecipeError as error:
             log(f"  failed: {error}")
-            sections.append(render_failure(url, str(error)))
+            notes.append(render_failure(url, str(error)))
+            continue
         except Exception as error:  # an unexpected page must not stop the remaining links
             log(f"  failed unexpectedly: {type(error).__name__}: {error}")
-            sections.append(render_failure(url, f"unexpected error: {type(error).__name__}"))
+            notes.append(render_failure(url, f"nieoczekiwany błąd: {type(error).__name__}"))
+            continue
+        produced.append(recipe)
+        if note:
+            notes.append(note)
 
-    markdown = RECIPE_SEPARATOR.join(sections) + "\n"
+    markdown = render_document(produced, notes, first_number)
     output = Path(os.environ.get("RUN_OUTPUT_DIR", ".")) / OUTPUT_FILE
     output.write_text(markdown, encoding="utf-8")
     print(markdown)
-    log(f"{produced} of {len(links)} link(s) produced a recipe; wrote {output.name}")
+    log(f"{len(produced)} of {len(links)} link(s) produced a recipe; wrote {output.name}")
     return 0 if produced else 1
 
 
