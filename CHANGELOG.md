@@ -13,9 +13,11 @@ All notable changes to Marten are documented in this file. The format is based o
 - The page footer shows the running version ("Marten 0.1.2") to signed-in users, so you can tell which image the server runs; the login page does not show it ([#148](https://github.com/DTroczyk/marten/issues/148)).
 
 ### Changed
-
 - The README says that the image is built for `linux/amd64` only; on an arm64 server `docker pull` fails with "no matching manifest". Multi-arch images are planned in [#36](https://github.com/DTroczyk/marten/issues/36) ([#116](https://github.com/DTroczyk/marten/issues/116)).
 - Each event sink's buffer is also capped at about 64 MiB of event text, not only at 10,000 events, so a sink that is down while scripts print long lines no longer holds gigabytes of memory; a batch being sent is capped at about 4 MiB too. Beyond either limit the oldest events are dropped and counted in the app log as before ([#118](https://github.com/DTroczyk/marten/issues/118)).
+### Fixed
+
+- With `concurrency: queue`, a queued run whose row could not be recorded (e.g. the database stayed locked) let the next queued run start while the running one was still running. The next run now waits for the running one, so runs of one script never overlap ([#110](https://github.com/DTroczyk/marten/issues/110)).
 
 ## [0.1.2] - 2026-12-23
 

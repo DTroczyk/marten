@@ -298,7 +298,7 @@ class RunService:
         try:
             run = await self._record(script_id, trigger, prepared, queued=previous is not None)
         except BaseException:
-            self._release(script_id, ended)
+            self._release_after(script_id, ended, previous)
             raise
         active = _ActiveRun(
             run_id=run.id,
@@ -381,6 +381,16 @@ class RunService:
             ended.set_result(None)
         if self._last_run_ended.get(script_id) is ended:
             del self._last_run_ended[script_id]
+
+    def _release_after(
+        self, script_id: str, ended: asyncio.Future[None], previous: asyncio.Future[None] | None
+    ) -> None:
+        """Release a run that was not recorded once ``previous`` (the script's earlier run)
+        has ended, so a run queued behind it never overlaps the earlier one."""
+        if previous is None or previous.done():
+            self._release(script_id, ended)
+        else:
+            previous.add_done_callback(lambda _: self._release(script_id, ended))
 
     def executor_for(self, target: str) -> Executor:
         """The executor for ``run.target``; raises :class:`RunStartError` if there is none."""
