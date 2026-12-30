@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -185,7 +186,7 @@ async def test_buffered_size_restarts_at_zero_when_the_buffer_empties() -> None:
     dispatcher = EventDispatcher([sink], **FAST)
     dispatcher.emit(output(1, "line"))
     channel = dispatcher._channels[0]
-    channel.buffered_bytes += 12345  # simulate drift from an unsynchronized append
+    channel.buffered_bytes += 12345  # simulate a drifted total
     dispatcher.start()
     await until(lambda: len(sink.events) == 1)
     assert channel.buffered_bytes == 0
@@ -389,6 +390,62 @@ async def test_other_sink_errors_drop_the_batch_and_are_logged_throttled(
     )
     assert "Event sink fake: 1 more event(s) could not be sent and were dropped" in messages
     assert not any("unavailable" in m for m in messages)
+
+
+async def test_emits_from_a_worker_thread_are_buffered_on_the_loop_thread_in_order() -> None:
+    sink = FakeSink()
+    dispatcher = EventDispatcher([sink], **FAST)
+    dispatcher.start()
+    channel = dispatcher._channels[0]
+    appending_threads: set[int] = set()
+    original_append = channel.append
+
+    def recording_append(event: Event, size: int, max_events: int, max_bytes: int) -> None:
+        appending_threads.add(threading.get_ident())
+        original_append(event, size, max_events, max_bytes)
+
+    channel.append = recording_append  # type: ignore[method-assign]  # observe the thread
+
+    def emit_from_worker() -> None:
+        for number in range(50):
+            dispatcher.emit(event(number))
+
+    await asyncio.to_thread(emit_from_worker)
+    dispatcher.emit(event(50))
+    await until(lambda: len(sink.events) == 51)
+    await dispatcher.aclose()
+    assert appending_threads == {threading.get_ident()}
+    assert ips(sink.events) == [f"10.0.0.{number}" for number in range(51)]
+
+
+async def test_emits_on_the_loop_thread_are_buffered_at_once() -> None:
+    dispatcher = EventDispatcher([FakeSink()], **FAST)
+    dispatcher.start()
+    dispatcher.emit(event(1))
+    assert len(dispatcher._channels[0].buffer) == 1
+    await dispatcher.aclose()
+
+
+def test_emit_from_another_thread_after_the_loop_closed_is_dropped_without_raising() -> None:
+    dispatcher = EventDispatcher([FakeSink()], **FAST)
+
+    async def start() -> None:
+        dispatcher.start()
+
+    asyncio.run(start())
+    errors: list[Exception] = []
+
+    def emit_from_thread() -> None:
+        try:
+            dispatcher.emit(event(1))
+        except Exception as exc:  # collected for the assertion below
+            errors.append(exc)
+
+    thread = threading.Thread(target=emit_from_thread)
+    thread.start()
+    thread.join()
+    assert errors == []
+    assert len(dispatcher._channels[0].buffer) == 0
 
 
 async def test_secret_with_braces_is_masked_in_app_error_templates() -> None:
