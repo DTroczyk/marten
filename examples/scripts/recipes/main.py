@@ -34,6 +34,7 @@ import json
 import math
 import os
 import re
+import ssl
 import sys
 import urllib.error
 import urllib.request
@@ -42,7 +43,7 @@ from email.message import Message
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 EXTRACT_PROMPT = PROMPTS_DIR / "extract.md"
@@ -51,6 +52,8 @@ FORMAT_PROMPT = PROMPTS_DIR / "format.md"
 OUTPUT_FILE = "recipes.md"
 DEFAULT_MODEL = "qwen3:4b-instruct"
 DEFAULT_FIRST_NUMBER = 1
+# CommonMark list item numbers have at most 9 digits.
+MAX_FIRST_NUMBER = 999_999_999
 
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -120,7 +123,7 @@ def parse_links(raw: str) -> list[str]:
 
 
 def parse_first_number(raw: str) -> int:
-    """The number of the first heading: a whole number of at least 1, default 1."""
+    """The number of the first heading: a whole number from 1 to 999999999, default 1."""
     text = raw.strip()
     if not text:
         return DEFAULT_FIRST_NUMBER
@@ -128,8 +131,10 @@ def parse_first_number(raw: str) -> int:
         value = float(text)
     except ValueError:
         value = math.nan
-    if not value.is_integer() or value < 1:
-        raise ValueError(f"first_number must be a whole number of at least 1, not {text!r}")
+    if not value.is_integer() or not 1 <= value <= MAX_FIRST_NUMBER:
+        raise ValueError(
+            f"first_number must be a whole number from 1 to {MAX_FIRST_NUMBER}, not {text!r}"
+        )
     return int(value)
 
 
@@ -434,12 +439,13 @@ class Ollama:
             detail = error.read(500).decode("utf-8", errors="replace").strip()
             raise RecipeError(f"Ollama odpowiedziała HTTP {error.code}: {detail}") from error
         except urllib.error.URLError as error:
-            raise RecipeError(f"Ollama jest niedostępna: {error.reason}") from error
+            reason = self.describe_reason(error.reason)
+            raise RecipeError(f"Ollama jest niedostępna: {reason}") from error
         except TimeoutError as error:
             raise RecipeError(f"Ollama nie odpowiedziała w ciągu {OLLAMA_TIMEOUT} s") from error
         except (OSError, http.client.HTTPException) as error:
             raise RecipeError(f"błąd połączenia z Ollamą: {type(error).__name__}") from error
-        except json.JSONDecodeError as error:
+        except (ValueError, RecursionError) as error:  # also bad UTF-8 and too deep JSON
             raise RecipeError("odpowiedź Ollamy nie jest w formacie JSON") from error
         message = answer.get("message") if isinstance(answer, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
@@ -452,8 +458,26 @@ class Ollama:
         answer = self.chat(system, user, response_format)
         try:
             return json.loads(answer)
-        except json.JSONDecodeError as error:
+        except (ValueError, RecursionError) as error:
             raise RecipeError("Ollama nie zwróciła poprawnego JSON-a") from error
+
+    def describe_reason(self, reason: Any) -> str:
+        """Why Ollama could not be reached, without its host name (the URL is a secret).
+
+        Only the error type is shown, plus the system's error text when it is not a TLS
+        error and does not mention the host (a certificate mismatch names the host).
+        """
+        name = type(reason).__name__
+        text = getattr(reason, "strerror", None)
+        host = (urlsplit(self.base_url).hostname or "").lower()
+        if (
+            isinstance(text, str)
+            and text
+            and not isinstance(reason, ssl.SSLError)
+            and (not host or host not in text.lower())
+        ):
+            return f"{name} ({text})"
+        return name
 
 
 EXTRACT_SCHEMA: dict[str, Any] = {
@@ -564,9 +588,13 @@ def model_grams(value: Any) -> float | None:
         return None
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise invalid_answer("gramy nie są liczbą")
-    if not math.isfinite(value) or value < 0:
+    try:
+        grams = float(value)
+    except (ValueError, OverflowError) as error:
+        raise invalid_answer("gramy poza zakresem") from error
+    if not math.isfinite(grams) or grams < 0:
         raise invalid_answer("gramy poza zakresem")
-    return float(value) or None
+    return grams or None
 
 
 def model_list(value: Any, what: str) -> list[Any]:
@@ -595,8 +623,11 @@ def formatted_from_model(data: Any, url: str) -> FormattedRecipe:
         for item in model_list(group.get("items"), "składniki"):
             if not isinstance(item, dict):
                 raise invalid_answer("składnik nie jest obiektem")
+            missing = [key for key in ("name", "measure", "grams") if key not in item]
+            if missing:
+                raise invalid_answer(f"składnik bez pól: {', '.join(missing)}")
             name = model_text(item.get("name"), "nazwa składnika")
-            measure = model_text(item.get("measure", ""), "miara składnika")
+            measure = model_text(item.get("measure"), "miara składnika")
             grams = model_grams(item.get("grams"))
             if name:
                 items.append(Ingredient(name=name, measure=measure, grams=grams))
@@ -650,15 +681,46 @@ SEPARATOR = "---"
 
 
 def format_grams(grams: float | None) -> str:
-    """Grams as the maintainer writes them: ``360g``, ``12,5g``; empty when unknown."""
+    """Grams as the maintainer writes them: ``360g``, ``12,5g``; empty when unknown or ~0."""
     if grams is None:
         return ""
-    return f"{grams:.1f}".removesuffix(".0").replace(".", ",") + "g"
+    text = f"{grams:.1f}".removesuffix(".0")
+    return "" if text == "0" else text.replace(".", ",") + "g"
+
+
+MD_SPECIAL = re.compile(r"([\\*_\[\]<>`])")
+
+
+def md_inline(text: str) -> str:
+    """``text`` with the Markdown characters ``\\ * _ [ ] < >`` and backtick escaped."""
+    return MD_SPECIAL.sub(r"\\\1", text)
+
+
+# A line start that CommonMark would read as a list item, heading, quote or thematic break.
+# ``*``, ``_`` and ``>`` are already escaped by ``md_inline``.
+BLOCK_START = re.compile(r"^(?:\d{1,9}(?=[.)])|[-+#=])")
+
+
+def md_paragraph(text: str) -> str:
+    """A paragraph's text escaped so it stays a paragraph (no list, heading or rule)."""
+    escaped = md_inline(text)
+    match = BLOCK_START.match(escaped)
+    if not match:
+        return escaped
+    if match.group().isdigit():
+        end = match.end()
+        return f"{escaped[:end]}\\{escaped[end:]}"
+    return f"\\{escaped}"
+
+
+def md_url(url: str) -> str:
+    """``url`` as a Markdown autolink, with spaces, ``<`` and ``>`` percent-encoded."""
+    return "<" + re.sub(r"[\s<>]", lambda match: quote(match.group()), url) + ">"
 
 
 def table_cell(text: str) -> str:
-    """A table cell's text with ``|`` escaped (line breaks are already collapsed)."""
-    return text.replace("|", "\\|")
+    """A table cell's text, escaped; ``|`` too (line breaks are already collapsed)."""
+    return md_inline(text).replace("|", "\\|")
 
 
 def table_row(cells: list[str]) -> str:
@@ -680,23 +742,23 @@ def render_table(groups: list[list[Ingredient]]) -> list[str]:
 
 def render_recipe(recipe: FormattedRecipe, number: int) -> str:
     """One recipe: numbered heading, ingredients table, paragraphs, then ``---``."""
-    blocks = [f"{number}. # **{recipe.title}**"]
+    blocks = [f"{number}. # **{md_inline(recipe.title)}**"]
     table = render_table(recipe.groups)
     if table:
         blocks.append("\n".join(table))
-    blocks += recipe.paragraphs
+    blocks += [md_paragraph(paragraph) for paragraph in recipe.paragraphs]
     blocks.append(SEPARATOR)
     return "\n\n".join(blocks)
 
 
 def render_failure(url: str, reason: str) -> str:
     """The note for a link that produced no recipe."""
-    return f"> Nie udało się przetworzyć: <{url}> ({reason})"
+    return f"> Nie udało się przetworzyć: {md_url(url)} ({reason})"
 
 
 def render_unnormalised(url: str, reason: str) -> str:
     """The note for a recipe kept as it is on the page because Ollama could not normalise it."""
-    return f"> Przepis bez obróbki (oryginalny język i miary): <{url}> ({reason})"
+    return f"> Przepis bez obróbki (oryginalny język i miary): {md_url(url)} ({reason})"
 
 
 def render_document(recipes: list[FormattedRecipe], notes: list[str], first_number: int) -> str:
@@ -704,7 +766,9 @@ def render_document(recipes: list[FormattedRecipe], notes: list[str], first_numb
     blocks = [render_recipe(recipe, number) for number, recipe in enumerate(recipes, first_number)]
     blocks += notes
     if recipes:
-        sources = "\n".join(f"- {recipe.title} — <{recipe.url}>" for recipe in recipes)
+        sources = "\n".join(
+            f"- {md_inline(recipe.title)} — {md_url(recipe.url)}" for recipe in recipes
+        )
         blocks.append(f"**Źródła**\n\n{sources}")
     return "\n\n".join(blocks) + "\n"
 

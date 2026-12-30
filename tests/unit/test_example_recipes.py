@@ -5,6 +5,7 @@ The script is not part of the package: it is loaded from its file, like Marten r
 
 import importlib.util
 import json
+import ssl
 import sys
 import threading
 from collections.abc import Iterator
@@ -75,9 +76,9 @@ def test_parse_first_number(raw: str, number: int) -> None:
     assert recipes.parse_first_number(raw) == number
 
 
-@pytest.mark.parametrize("raw", ["0", "-2", "2.5", "five", "nan", "inf"])
+@pytest.mark.parametrize("raw", ["0", "-2", "2.5", "five", "nan", "inf", "1000000000", "1e300"])
 def test_parse_first_number_rejects_other_values(raw: str) -> None:
-    with pytest.raises(ValueError, match="whole number of at least 1"):
+    with pytest.raises(ValueError, match="whole number from 1 to 999999999"):
         recipes.parse_first_number(raw)
 
 
@@ -343,7 +344,17 @@ def test_output_has_no_table_of_contents_or_anchors() -> None:
 
 @pytest.mark.parametrize(
     ("grams", "text"),
-    [(None, ""), (360, "360g"), (12.5, "12,5g"), (0.333, "0,3g"), (1e6, "1000000g")],
+    [
+        (None, ""),
+        (360, "360g"),
+        (12.5, "12,5g"),
+        (0.333, "0,3g"),
+        (1e6, "1000000g"),
+        (0.04, ""),
+        (0, ""),
+        (0.05, "0,1g"),
+        (1e20, "100000000000000000000g"),
+    ],
 )
 def test_format_grams(grams: float | None, text: str) -> None:
     assert recipes.format_grams(grams) == text
@@ -352,6 +363,83 @@ def test_format_grams(grams: float | None, text: str) -> None:
 def test_table_with_one_ingredient_and_pipes() -> None:
     table = recipes.render_table([[Ingredient("Sól | pieprz", "do smaku", None)]])
     assert table == ["| Sól \\| pieprz | do smaku |  |", "| :---- | :---- | ----: |"]
+
+
+@pytest.mark.parametrize(
+    ("text", "escaped"),
+    [
+        ("Sos *sweet chili*", "Sos \\*sweet chili\\*"),
+        ("**Bold** __x__", "\\*\\*Bold\\*\\* \\_\\_x\\_\\_"),
+        ("a\\b [link](x) <b> `code`", "a\\\\b \\[link\\](x) \\<b\\> \\`code\\`"),
+    ],
+)
+def test_md_inline(text: str, escaped: str) -> None:
+    assert recipes.md_inline(text) == escaped
+
+
+def test_title_and_cells_are_escaped() -> None:
+    recipe = FormattedRecipe(
+        title="Tofu **extra** _ostre_",
+        url="https://a.example/",
+        groups=[[Ingredient("Sos a\\|b", "2 * łyżki", None), Ingredient("Sól_morska")]],
+    )
+    markdown = recipes.render_document([recipe], [], 1)
+    assert markdown.startswith(
+        "1. # **Tofu \\*\\*extra\\*\\* \\_ostre\\_**\n\n"
+        "| Sos a\\\\\\|b | 2 \\* łyżki |  |\n| :---- | :---- | ----: |\n| Sól\\_morska |  |  |\n"
+    )
+    assert "- Tofu \\*\\*extra\\*\\* \\_ostre\\_ — <https://a.example/>" in markdown
+
+
+def test_an_escaped_pipe_cannot_split_a_cell() -> None:
+    row = recipes.table_row(["a\\|b", "x", ""])
+    # Every | inside the cell is preceded by an odd number of backslashes.
+    assert row == "| a\\\\\\|b | x |  |"
+
+
+@pytest.mark.parametrize(
+    ("text", "escaped"),
+    [
+        ("1. Pokroić.", "1\\. Pokroić."),
+        ("12) Smażyć.", "12\\) Smażyć."),
+        ("1.5 szklanki mleka dodać.", "1\\.5 szklanki mleka dodać."),
+        ("- Pokroić.", "\\- Pokroić."),
+        ("+ Pokroić.", "\\+ Pokroić."),
+        ("* Pokroić.", "\\* Pokroić."),
+        ("# Sos", "\\# Sos"),
+        ("> Uwaga", "\\> Uwaga"),
+        ("---", "\\---"),
+        ("***", "\\*\\*\\*"),
+        ("___", "\\_\\_\\_"),
+        ("===", "\\==="),
+        ("Smażyć 3 - 4 minuty.", "Smażyć 3 - 4 minuty."),
+        ("2 jajka ubić.", "2 jajka ubić."),
+    ],
+)
+def test_paragraphs_stay_paragraphs(text: str, escaped: str) -> None:
+    assert recipes.md_paragraph(text) == escaped
+
+
+def test_paragraphs_are_escaped_in_the_recipe() -> None:
+    recipe = FormattedRecipe(title="T", url="https://a.example/", paragraphs=["1. Pokroić."])
+    assert recipes.render_recipe(recipe, 1) == "1. # **T**\n\n1\\. Pokroić.\n\n---"
+
+
+@pytest.mark.parametrize(
+    ("url", "autolink"),
+    [
+        ("https://a.example/a b", "<https://a.example/a%20b>"),
+        ("https://a.example/<x>", "<https://a.example/%3Cx%3E>"),
+        ("https://a.example/a\tb", "<https://a.example/a%09b>"),
+        ("https://a.example/ok?q=1", "<https://a.example/ok?q=1>"),
+    ],
+)
+def test_odd_urls_are_encoded_in_notes_and_sources(url: str, autolink: str) -> None:
+    assert recipes.render_failure(url, "x") == f"> Nie udało się przetworzyć: {autolink} (x)"
+    note = recipes.render_unnormalised(url, "x")
+    assert note == f"> Przepis bez obróbki (oryginalny język i miary): {autolink} (x)"
+    recipe = FormattedRecipe(title="T", url=url, paragraphs=["P."])
+    assert recipes.render_document([recipe], [], 1).endswith(f"- T — {autolink}\n")
 
 
 def test_table_starts_a_group_with_an_empty_row() -> None:
@@ -418,6 +506,12 @@ def test_formatted_from_model() -> None:
     )
 
 
+def one_item(fields: dict[str, Any]) -> dict[str, Any]:
+    """A model answer with one ingredient: a valid one with ``fields`` changed."""
+    item = {"name": "a", "measure": "", "grams": None} | fields
+    return {"title": "x", "ingredient_groups": [{"items": [item]}], "paragraphs": ["x"]}
+
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -429,11 +523,14 @@ def test_formatted_from_model() -> None:
         {"title": "x", "ingredient_groups": ["x"], "paragraphs": ["x"]},
         {"title": "x", "ingredient_groups": [{"items": "x"}], "paragraphs": ["x"]},
         {"title": "x", "ingredient_groups": [{"items": [1]}], "paragraphs": ["x"]},
-        {"title": "x", "ingredient_groups": [{"items": [{"name": 1}]}], "paragraphs": ["x"]},
-        {"title": "x", "ingredient_groups": [{"items": [{"name": "a", "grams": "5"}]}]},
-        {"title": "x", "ingredient_groups": [{"items": [{"name": "a", "grams": True}]}]},
-        {"title": "x", "ingredient_groups": [{"items": [{"name": "a", "grams": -1}]}]},
-        {"title": "x", "ingredient_groups": [{"items": [{"name": "a", "measure": None}]}]},
+        one_item({"name": 1}),
+        one_item({"grams": "5"}),
+        one_item({"grams": True}),
+        one_item({"grams": -1}),
+        one_item({"grams": 10**400}),
+        one_item({"measure": None}),
+        {"title": "x", "ingredient_groups": [{"items": [{"name": "a", "measure": ""}]}]},
+        {"title": "x", "ingredient_groups": [{"items": [{"name": "a", "grams": 5}]}]},
         {"title": "x", "ingredient_groups": [], "paragraphs": [None]},
     ],
 )
@@ -462,11 +559,13 @@ class _Site(BaseHTTPRequestHandler):
 
     The fake Ollama answers ``format_answer`` to requests with the normalisation schema and
     ``extract_answer`` to the others; ``chat_requests`` collects the request bodies.
+    ``raw_response``, when set, replaces the whole response body.
     """
 
     extract_answer = json.dumps(SOUP_EXTRACTED)
     format_answer = json.dumps(SOUP_FORMATTED)
     chat_requests: ClassVar[list[dict[str, Any]]] = []
+    raw_response: bytes | None = None
 
     def do_GET(self) -> None:
         redirects = {"/to-file": "file:///etc/passwd", "/to-ftp": "ftp://127.0.0.1:9/recipe"}
@@ -499,7 +598,7 @@ class _Site(BaseHTTPRequestHandler):
         self.send_response(200 if self.path == "/api/chat" else 404)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(answer.encode("utf-8"))
+        self.wfile.write(self.raw_response or answer.encode("utf-8"))
 
     def log_message(self, format: str, *args: Any) -> None:
         """Keep the test output quiet."""
@@ -577,6 +676,42 @@ def test_format_prompt_is_final() -> None:
     prompt = recipes.FORMAT_PROMPT.read_text(encoding="utf-8")
     assert "TODO" not in prompt
     assert "ingredient_groups" in prompt
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"\xff\xfe not utf-8", b"[" * 100_000 + b"]" * 100_000, b"{not json"],
+)
+def test_unreadable_ollama_responses_are_recipe_errors(
+    monkeypatch: pytest.MonkeyPatch, site: str, body: bytes
+) -> None:
+    monkeypatch.setattr(_Site, "raw_response", body)
+    with pytest.raises(recipes.RecipeError, match="nie jest w formacie JSON"):
+        recipes.Ollama(site, "m").chat("s", "u", {})
+
+
+def test_too_deep_model_json_is_a_recipe_error(monkeypatch: pytest.MonkeyPatch, site: str) -> None:
+    monkeypatch.setattr(_Site, "format_answer", "[" * 100_000 + "]" * 100_000)
+    with pytest.raises(recipes.RecipeError, match="poprawnego JSON"):
+        recipes.Ollama(site, "m").chat_json("s", "u", recipes.FORMAT_SCHEMA)
+
+
+@pytest.mark.parametrize(
+    ("reason", "text"),
+    [
+        (
+            ConnectionRefusedError(111, "Connection refused"),
+            "ConnectionRefusedError (Connection refused)",
+        ),
+        (OSError(0, "certificate is not valid for 'Ollama.Secret.lan'"), "OSError"),
+        (ssl.SSLCertVerificationError(1, "verify failed"), "SSLCertVerificationError"),
+        ("Hostname mismatch, ollama.secret.lan", "str"),
+        (OSError("no errno"), "OSError"),
+    ],
+)
+def test_unreachable_ollama_hides_the_host(reason: Any, text: str) -> None:
+    ollama = recipes.Ollama("http://ollama.secret.lan:11434", "m")
+    assert ollama.describe_reason(reason) == text
 
 
 def run_main(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, links: str, ollama_url: str) -> int:
