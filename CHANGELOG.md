@@ -4,6 +4,15 @@ All notable changes to Marten are documented in this file. The format is based o
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
+Output files with preview and "Copy" on the run page, the running version in the footer, security headers and a batch of fixes. Upgrading is recommended.
+
+When upgrading, note:
+
+- If your reverse proxy sets its own `X-Frame-Options` or `Content-Security-Policy`, keep framing forbidden: Marten now sends `X-Frame-Options: DENY` and `frame-ancestors 'none'` itself ([#157](https://github.com/DTroczyk/marten/issues/157)).
+- A container started with an explicit non-root `user:` now refuses to start with a clear error when that user cannot write to `/data` or the database files, instead of crashing later ([#117](https://github.com/DTroczyk/marten/issues/117)).
+
 ### Security
 
 - Every response now forbids showing the panel in a frame on another page (`X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`), so a page cannot trick you into clicking "Run now" or another button through an invisible frame ([#157](https://github.com/DTroczyk/marten/issues/157)).
@@ -12,10 +21,7 @@ All notable changes to Marten are documented in this file. The format is based o
 ### Added
 
 - The run page lists the output files a local run wrote to `RUN_OUTPUT_DIR`, with size and time. Text files (`.md`, `.txt`, `.json`, `.csv`, ... up to 1 MiB) open in a preview with a "Copy" button that also works over plain HTTP; secrets are masked in the preview like in parameter values. Every file can be downloaded as it is. Symbolic links are never listed or served. The recipes example writes its links to `links.md` ([#29](https://github.com/DTroczyk/marten/issues/29)).
-
-### Added
-
-- The page footer shows the running version ("Marten 0.1.2") to signed-in users, so you can tell which image the server runs; the login page does not show it ([#148](https://github.com/DTroczyk/marten/issues/148)).
+- The page footer shows the running version ("Marten 0.2.0") to signed-in users, so you can tell which image the server runs; the login page does not show it ([#148](https://github.com/DTroczyk/marten/issues/148)).
 
 ### Changed
 
@@ -108,7 +114,8 @@ The first release: a working panel for running scripts on one server.
 - **SQLite database** migrated automatically at startup with Alembic; on shutdown, runs that have ended finish deleting old runs before the database is closed.
 - **Container image** on GHCR (`ghcr.io/dtroczyk/marten:0.1.0`, `0.1`, `latest`), non-root with `PUID`/`PGID`, Docker secrets through `<NAME>_FILE`, a `/health` endpoint for health checks and `marten hash-password` to create the password hash ([ADR 0009](docs/adr/0009-image-distribution.md)). Installation: [README](README.md#installation).
 
-[Unreleased]: https://github.com/DTroczyk/marten/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/DTroczyk/marten/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/DTroczyk/marten/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/DTroczyk/marten/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/DTroczyk/marten/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/DTroczyk/marten/releases/tag/v0.1.0
