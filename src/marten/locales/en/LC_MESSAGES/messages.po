@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-23 16:57+0000\n"
+"POT-Creation-Date: 2026-12-30 10:42+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -51,6 +51,10 @@ msgstr[1] ""
 #: src/marten/web/cron_text.py
 #, python-format
 msgid "every hour at minute %(minute)s"
+msgstr ""
+
+#: src/marten/web/run_log.py src/marten/web/templates/run.html
+msgid "Error output:"
 msgstr ""
 
 #: src/marten/web/templates/_labels.html
@@ -396,6 +400,11 @@ msgstr ""
 msgid "Language"
 msgstr ""
 
+#: src/marten/web/templates/base.html
+#, python-format
+msgid "Marten %(version)s"
+msgstr ""
+
 #: src/marten/web/templates/login.html
 msgid "Sign in"
 msgstr ""
@@ -489,10 +498,6 @@ msgstr ""
 
 #: src/marten/web/templates/run.html
 msgid "Log"
-msgstr ""
-
-#: src/marten/web/templates/run.html
-msgid "Error output:"
 msgstr ""
 
 #: src/marten/web/templates/run.html
