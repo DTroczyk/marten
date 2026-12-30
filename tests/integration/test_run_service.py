@@ -1676,17 +1676,20 @@ async def test_second_stop_request_changes_nothing(harness: Harness, gated: Gate
     await harness.registry.reload()
     run_id = await harness.service.start_run("line", RunTrigger.MANUAL, {})
     await gated.wait_started(run_id)
+    assert not harness.service.is_stopping(run_id)
 
     first, second = await asyncio.gather(
         harness.service.stop_run(run_id), harness.service.stop_run(run_id)
     )
     assert first is second is StopResult.STOPPING
+    assert harness.service.is_stopping(run_id)
     await asyncio.wait_for(harness.service.wait(run_id), 5)
 
     assert (await harness.row(run_id)).status is RunStatus.STOPPED
     assert harness.lines() == [f"run {run_id}", STOPPED_LINE]
     assert len(harness.of_type(EventType.RUN_STOPPED)) == 1
     assert await harness.service.stop_run(run_id) is StopResult.NOT_ACTIVE
+    assert not harness.service.is_stopping(run_id)
 
 
 async def test_stopping_an_ended_or_unknown_run_does_nothing(
@@ -1700,6 +1703,8 @@ async def test_stopping_an_ended_or_unknown_run_does_nothing(
 
     assert await harness.service.stop_run(run_id) is StopResult.NOT_ACTIVE
     assert await harness.service.stop_run(run_id + 1000) is StopResult.NOT_ACTIVE
+    assert not harness.service.is_stopping(run_id)
+    assert not harness.service.is_stopping(run_id + 1000)
     assert (await harness.row(run_id)).status is RunStatus.SUCCEEDED
     assert harness.of_type(EventType.RUN_STOPPED) == []
     assert STOPPED_LINE not in log_text(harness, "line", run_id)

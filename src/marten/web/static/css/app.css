@@ -130,6 +130,14 @@
   content: "\2013";
 }
 
+.status-stopped {
+  --status-color: var(--marten-warning-color);
+}
+
+.status-stopped .status-icon::before {
+  content: "\25A0";
+}
+
 .badge-link {
   text-decoration: none;
 }
@@ -287,6 +295,30 @@
   font-size: 0.875rem;
 }
 
+/* Stopping a run: a button below the facts of the run page (full width on phones like the
+   other main buttons), a small one next to the status of a run in a list. */
+.stop-form.compact {
+  display: inline;
+  margin: 0 0 0 0.5rem;
+}
+
+.stop-form.compact button {
+  width: auto;
+  margin: 0;
+  padding: 0.125rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+.run-stopping {
+  margin-left: 0.5rem;
+  color: var(--marten-warning-color);
+  font-size: 0.875em;
+}
+
+.stop-state .run-stopping {
+  margin-left: 0;
+}
+
 /* Run parameters: long and multi-line values wrap instead of widening the page. */
 .params .param-value {
   white-space: pre-wrap;
@@ -315,7 +347,8 @@
 /* Main buttons of forms span the width on phones and are normal buttons from 768 px. */
 @media (min-width: 768px) {
   .run-form [type="submit"],
-  .rerun-form [type="submit"] {
+  .rerun-form [type="submit"],
+  .stop-form:not(.compact) [type="submit"] {
     width: auto;
     min-width: 12rem;
   }

@@ -255,6 +255,11 @@ class RunService:
         if task is not None:
             await asyncio.wait({task})
 
+    def is_stopping(self, run_id: int) -> bool:
+        """Whether a stop was requested for the run and it has not ended yet."""
+        active = self._runs.get(run_id)
+        return active is not None and active.stop_requested
+
     async def stop_run(self, run_id: int) -> StopResult:
         """Stop a running run, or take a queued run out of the queue (ADR 0011).
 

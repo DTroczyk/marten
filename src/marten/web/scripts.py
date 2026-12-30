@@ -119,9 +119,16 @@ async def script_list_fragment(request: Request, session: DbSession) -> Response
 async def _runs_context(
     request: Request, session: AsyncSession, script_id: str
 ) -> dict[str, object]:
-    """What ``_runs.html`` needs to show the recent runs of a script and poll for changes."""
+    """What ``_runs.html`` needs to show the recent runs of a script and poll for changes.
+
+    Running and queued runs get a "Stop" button, or say they are stopping.
+    """
+    runs = await recent_runs(session, script_id=script_id, limit=RECENT_RUNS_PER_SCRIPT)
+    service: RunService = request.app.state.runs
     return {
-        "runs": await recent_runs(session, script_id=script_id, limit=RECENT_RUNS_PER_SCRIPT),
+        "runs": runs,
+        "stop_buttons": True,
+        "stopping_ids": {run.id for run in runs if service.is_stopping(run.id)},
         "show_script": False,
         "script_names": script_names(_registry(request).entries),
         "poll_url": url_path(request, "script_runs_fragment", script_id=script_id),

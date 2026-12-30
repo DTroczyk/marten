@@ -3,6 +3,7 @@
 {% block content %}
 {% from "_labels.html" import status_badge, run_trigger, run_target, timestamp, param_error with context %}
 {% from "_param_fields.html" import form_problems with context %}
+{% from "_stop_form.html" import stop_form, stopping_note with context %}
 <article>
   <hgroup>
     <h1>{{ _("Run #%(id)s", id=run.id) }}</h1>
@@ -25,6 +26,14 @@
     <dt>{{ _("Exit code") }}</dt>
     <dd>{% if run.exit_code is not none %}{{ run.exit_code }}{% else %}—{% endif %}</dd>
   </dl>
+  {% if stop_refused %}
+  <p class="error" role="alert">{{ _("The run was not stopped because Marten is shutting down; it ends as interrupted.") }}</p>
+  {% endif %}
+  {% if stopping %}
+  <p class="stop-state">{{ stopping_note() }}</p>
+  {% elif can_stop %}
+  {{ stop_form(run) }}
+  {% endif %}
   <h2>{{ _("Parameters") }}</h2>
   {% if params is none %}
   <p>{{ _("The parameter values are hidden because the script's secrets cannot be read to mask them.") }}</p>
@@ -61,7 +70,7 @@
   {% if can_rerun %}
   <form method="post" action="{{ url_path('run_rerun', run_id=run.id) }}" class="rerun-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {#- The only action on the page, so a primary button; it names the parameters only when there are some. #}
+    {#- The main action on the page (a stop is secondary), so a primary button; it names the parameters only when there are some. #}
     <button type="submit">{% if run.params %}{{ _("Run again with the same parameters") }}{% else %}{{ _("Run again") }}{% endif %}</button>
   </form>
   {% elif script_known %}

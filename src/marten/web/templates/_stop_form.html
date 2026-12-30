@@ -1,0 +1,21 @@
+{#- Stopping a running or queued run (ADR 0011); import with context:
+    {% from "_stop_form.html" import stop_form, stopping_note with context %} -#}
+
+{#- A form that stops the run after a confirmation; posted by htmx (which asks for the
+    confirmation and reloads the page) or, without JavaScript, by the browser. In a list
+    (compact) the button is small and names the run for screen readers. -#}
+{% macro stop_form(run, compact=false) -%}
+{% set action = url_path('run_stop', run_id=run.id) %}
+<form method="post" action="{{ action }}" hx-post="{{ action }}"
+      hx-confirm="{% if run.status.value == 'queued' %}{{ _('Remove this run from the queue?') }}{% else %}{{ _('Stop this run?') }}{% endif %}"
+      class="stop-form{% if compact %} compact{% endif %}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <button type="submit" class="secondary{% if compact %} outline{% endif %}"
+          {%- if compact %} aria-label="{{ _('Stop run #%(id)s', id=run.id) }}"{% endif %}>{{ _("Stop") }}</button>
+</form>
+{%- endmacro %}
+
+{#- Shown instead of the form once a stop was requested and the run has not ended yet. -#}
+{% macro stopping_note() -%}
+<span class="run-stopping" role="status" aria-busy="true">{{ _("Stopping…") }}</span>
+{%- endmacro %}
