@@ -468,3 +468,37 @@
   font-size: 0.75rem;
   color: var(--pico-muted-color);
 }
+
+/* Output files: long names wrap; the preview and download links stay on one line. */
+.output-files td:first-child {
+  overflow-wrap: anywhere;
+}
+
+.output-files .output-actions {
+  white-space: nowrap;
+}
+
+.output-actions a + a {
+  margin-inline-start: 1rem;
+}
+
+.output-preview {
+  max-height: 70vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 0.75rem;
+}
+
+.output-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-bottom: var(--pico-spacing);
+}
+
+.output-toolbar button {
+  width: auto;
+  margin: 0;
+}

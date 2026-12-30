@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-30 10:42+0000\n"
+"POT-Creation-Date: 2026-12-30 11:10+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -441,7 +441,7 @@ msgstr ""
 msgid "Back to the start page"
 msgstr ""
 
-#: src/marten/web/templates/run.html
+#: src/marten/web/templates/run.html src/marten/web/templates/run_output.html
 #, python-format
 msgid "Run #%(id)s"
 msgstr ""
@@ -497,6 +497,49 @@ msgid "This run cannot be repeated because the script no longer exists."
 msgstr ""
 
 #: src/marten/web/templates/run.html
+msgid "Output files"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "File"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Size"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Modified"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Actions"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "Preview"
+msgstr ""
+
+#: src/marten/web/templates/run.html src/marten/web/templates/run_output.html
+msgid "Download"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+#, python-format
+msgid "Only the first %(num)s file is listed."
+msgid_plural "Only the first %(num)s files are listed."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/marten/web/templates/run.html
+msgid "No output files yet. Reload the page to see files the script writes."
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid "This run wrote no output files."
+msgstr ""
+
+#: src/marten/web/templates/run.html
 msgid "Log"
 msgstr ""
 
@@ -518,6 +561,32 @@ msgstr ""
 
 #: src/marten/web/templates/run.html
 msgid "No output."
+msgstr ""
+
+#: src/marten/web/templates/run_output.html
+msgid "Copy"
+msgstr ""
+
+#: src/marten/web/templates/run_output.html
+msgid "Copied."
+msgstr ""
+
+#: src/marten/web/templates/run_output.html
+msgid "Copying failed. Select the text and copy it."
+msgstr ""
+
+#: src/marten/web/templates/run_output.html
+msgid ""
+"The content is hidden because the script's secrets cannot be read to mask"
+" them. Download the file to see it."
+msgstr ""
+
+#: src/marten/web/templates/run_output.html
+msgid "This file is too large to preview. Download it to see it."
+msgstr ""
+
+#: src/marten/web/templates/run_output.html
+msgid "This file cannot be previewed as text. Download it to see it."
 msgstr ""
 
 #: src/marten/web/templates/runs.html

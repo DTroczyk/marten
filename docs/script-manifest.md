@@ -305,7 +305,7 @@ notify: false
 | `PARAM_<NAME>` | yes | yes | parameter value |
 | `RUN_ID` | yes | yes | run id |
 | `RUN_TRIGGER` | yes | yes | `manual`, `cron` or `once` (`webhook` from M2) |
-| `RUN_OUTPUT_DIR` | yes | no | an empty folder for files the run produces; deleted with the run by retention (listing outputs in the panel comes in M2) |
+| `RUN_OUTPUT_DIR` | yes | no | an empty folder for files the run produces: the run page lists them, previews text files and offers every file for download; deleted with the run by retention |
 | listed `secrets` | yes | no | values from `secrets.env` |
 | `TZ` | yes | no | the configured time zone |
 | `UV_CACHE_DIR`, `UV_PYTHON_DOWNLOADS` | yes | no | `DATA_DIR/uv-cache`, `never` |

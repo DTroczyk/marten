@@ -70,6 +70,46 @@
   {% else %}
   <p>{{ _("This run cannot be repeated because the script no longer exists.") }}</p>
   {% endif %}
+  {% if outputs is not none %}
+  <h2>{{ _("Output files") }}</h2>
+  {% if outputs.files %}
+  <div class="overflow-auto">
+    <table class="striped output-files">
+      <thead>
+        <tr>
+          <th scope="col">{{ _("File") }}</th>
+          <th scope="col">{{ _("Size") }}</th>
+          <th scope="col">{{ _("Modified") }}</th>
+          <th scope="col"><span class="visually-hidden">{{ _("Actions") }}</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for file in outputs.files %}
+        {% set query = {"path": file.path} | urlencode %}
+        <tr>
+          <td><code>{{ file.path }}</code></td>
+          <td>{{ file.size | filesize }}</td>
+          <td>{{ timestamp(file.modified) }}</td>
+          <td class="output-actions">
+            {% if file.previewable %}
+            <a href="{{ url_path('run_output_preview', run_id=run.id) }}?{{ query }}">{{ _("Preview") }}</a>
+            {% endif %}
+            <a href="{{ url_path('run_output_download', run_id=run.id) }}?{{ query }}" download>{{ _("Download") }}</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if outputs.truncated %}
+  <p>{{ ngettext("Only the first %(num)s file is listed.", "Only the first %(num)s files are listed.", max_listed_files) }}</p>
+  {% endif %}
+  {% elif live %}
+  <p>{{ _("No output files yet. Reload the page to see files the script writes.") }}</p>
+  {% else %}
+  <p>{{ _("This run wrote no output files.") }}</p>
+  {% endif %}
+  {% endif %}
   <h2>{{ _("Log") }}</h2>
   {% if live %}
   <div class="run-log" tabindex="0" role="log" aria-label="{{ _('Log') }}"

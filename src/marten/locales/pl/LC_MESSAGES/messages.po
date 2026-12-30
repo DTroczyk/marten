@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-30 10:42+0000\n"
+"POT-Creation-Date: 2026-12-30 11:10+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -461,7 +461,7 @@ msgstr "Ta strona nie istnieje lub została usunięta."
 msgid "Back to the start page"
 msgstr "Wróć na stronę główną"
 
-#: src/marten/web/templates/run.html
+#: src/marten/web/templates/run.html src/marten/web/templates/run_output.html
 #, python-format
 msgid "Run #%(id)s"
 msgstr "Uruchomienie #%(id)s"
@@ -520,6 +520,50 @@ msgid "This run cannot be repeated because the script no longer exists."
 msgstr "Nie można powtórzyć tego uruchomienia, bo skrypt już nie istnieje."
 
 #: src/marten/web/templates/run.html
+msgid "Output files"
+msgstr "Pliki wynikowe"
+
+#: src/marten/web/templates/run.html
+msgid "File"
+msgstr "Plik"
+
+#: src/marten/web/templates/run.html
+msgid "Size"
+msgstr "Rozmiar"
+
+#: src/marten/web/templates/run.html
+msgid "Modified"
+msgstr "Zmieniony"
+
+#: src/marten/web/templates/run.html
+msgid "Actions"
+msgstr "Akcje"
+
+#: src/marten/web/templates/run.html
+msgid "Preview"
+msgstr "Podgląd"
+
+#: src/marten/web/templates/run.html src/marten/web/templates/run_output.html
+msgid "Download"
+msgstr "Pobierz"
+
+#: src/marten/web/templates/run.html
+#, python-format
+msgid "Only the first %(num)s file is listed."
+msgid_plural "Only the first %(num)s files are listed."
+msgstr[0] "Wyświetlono tylko pierwszy %(num)s plik."
+msgstr[1] "Wyświetlono tylko pierwsze %(num)s pliki."
+msgstr[2] "Wyświetlono tylko pierwszych %(num)s plików."
+
+#: src/marten/web/templates/run.html
+msgid "No output files yet. Reload the page to see files the script writes."
+msgstr "Nie ma jeszcze plików wynikowych. Odśwież stronę, aby zobaczyć pliki zapisane przez skrypt."
+
+#: src/marten/web/templates/run.html
+msgid "This run wrote no output files."
+msgstr "To uruchomienie nie zapisało plików wynikowych."
+
+#: src/marten/web/templates/run.html
 msgid "Log"
 msgstr "Log"
 
@@ -544,6 +588,32 @@ msgstr "To uruchomienie pominięto, bo skrypt już działał."
 #: src/marten/web/templates/run.html
 msgid "No output."
 msgstr "Brak wyjścia."
+
+#: src/marten/web/templates/run_output.html
+msgid "Copy"
+msgstr "Kopiuj"
+
+#: src/marten/web/templates/run_output.html
+msgid "Copied."
+msgstr "Skopiowano."
+
+#: src/marten/web/templates/run_output.html
+msgid "Copying failed. Select the text and copy it."
+msgstr "Nie udało się skopiować. Zaznacz tekst i skopiuj go."
+
+#: src/marten/web/templates/run_output.html
+msgid ""
+"The content is hidden because the script's secrets cannot be read to mask"
+" them. Download the file to see it."
+msgstr "Treść jest ukryta, bo nie można odczytać sekretów skryptu, aby ją zamaskować. Pobierz plik, aby ją zobaczyć."
+
+#: src/marten/web/templates/run_output.html
+msgid "This file is too large to preview. Download it to see it."
+msgstr "Ten plik jest za duży na podgląd. Pobierz go, aby go zobaczyć."
+
+#: src/marten/web/templates/run_output.html
+msgid "This file cannot be previewed as text. Download it to see it."
+msgstr "Tego pliku nie można wyświetlić jako tekst. Pobierz go, aby go zobaczyć."
 
 #: src/marten/web/templates/runs.html
 msgid "Filter runs"
