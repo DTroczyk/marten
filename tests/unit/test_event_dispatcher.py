@@ -120,6 +120,25 @@ async def test_byte_limit_frees_the_size_of_delivered_events() -> None:
     assert [e.properties["RunId"] for e in sink.events] == [0, 1, 2, 3]
 
 
+async def test_batches_are_capped_by_size_but_take_at_least_one_event() -> None:
+    sink = FakeSink()
+    line_size = event_size(output(0, "x" * 1000))
+    dispatcher = EventDispatcher([sink], batch_bytes=2 * line_size, **FAST)
+    for number in range(3):
+        dispatcher.emit(output(number, "x" * 1000))
+    dispatcher.emit(output(3, "x" * 5000))
+    dispatcher.emit(output(4, "x" * 1000))
+    dispatcher.start()
+    await until(lambda: len(sink.events) == 5)
+    await dispatcher.aclose()
+    assert [[e.properties["RunId"] for e in batch] for batch in sink.batches] == [
+        [0, 1],
+        [2],
+        [3],
+        [4],
+    ]
+
+
 async def test_an_event_larger_than_the_byte_limit_replaces_the_buffer() -> None:
     sink = FakeSink()
     dispatcher = EventDispatcher([sink], buffer_bytes=EVENT_OVERHEAD, **FAST)

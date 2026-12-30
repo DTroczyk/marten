@@ -32,6 +32,11 @@ EVENT_OVERHEAD = 256
 itself, its timestamp and property names, numbers and the sink's framing."""
 
 BATCH_SIZE = 500
+"""Most events sent to a sink at once."""
+
+BATCH_BYTES = 4 * 1024 * 1024
+"""Approximate size (see :func:`event_size`) of the events sent to a sink at once. The batch
+being sent is out of the buffer, so this bounds the memory held beyond :data:`BUFFER_BYTES`."""
 INTERVAL = 1.0
 """Seconds between deliveries."""
 
@@ -95,6 +100,19 @@ class _Channel:
         self.buffered_bytes -= event_size(event)
         return event
 
+    def take_batch(self, max_events: int, max_bytes: int) -> list[Event]:
+        """Remove the oldest events up to both limits; at least one if any is buffered."""
+        batch: list[Event] = []
+        size = 0
+        while self.buffer and len(batch) < max_events:
+            next_size = event_size(self.buffer[0])
+            if batch and size + next_size > max_bytes:
+                break
+            batch.append(self.buffer.popleft())
+            self.buffered_bytes -= next_size
+            size += next_size
+        return batch
+
 
 class EventDispatcher:
     """Masks events and delivers them to sinks in the background.
@@ -111,6 +129,7 @@ class EventDispatcher:
         buffer_size: int = BUFFER_SIZE,
         buffer_bytes: int = BUFFER_BYTES,
         batch_size: int = BATCH_SIZE,
+        batch_bytes: int = BATCH_BYTES,
         interval: float = INTERVAL,
         max_backoff: float = MAX_BACKOFF,
         drop_report_interval: float = DROP_REPORT_INTERVAL,
@@ -128,6 +147,7 @@ class EventDispatcher:
         self._buffer_bytes = buffer_bytes
         self._masker = masker if masker is not None else Masker()
         self._batch_size = batch_size
+        self._batch_bytes = batch_bytes
         self._interval = interval
         self._max_backoff = max_backoff
         self._close_timeout = close_timeout
@@ -202,8 +222,7 @@ class EventDispatcher:
         """Send batches until the buffer is empty; return ``False`` if the sink is unavailable."""
         while True:
             if not channel.pending:
-                count = min(len(channel.buffer), self._batch_size)
-                channel.pending = [channel.popleft() for _ in range(count)]
+                channel.pending = channel.take_batch(self._batch_size, self._batch_bytes)
             if not channel.pending:
                 return True
             try:
