@@ -2,9 +2,12 @@
 
 import asyncio
 import io
+import os
 import subprocess
 import sys
 import urllib.error
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,6 +18,24 @@ from fastapi import FastAPI
 from marten import __main__ as cli
 from marten.config import load_settings
 from marten.main import begin_shutdown, create_app
+from tests.conftest import needs_non_root
+
+
+@pytest.fixture(autouse=True)
+def data_dir(env: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """A writable ``DATA_DIR``: ``serve`` checks it before it starts the server."""
+    env.setenv("DATA_DIR", str(tmp_path))
+    return tmp_path
+
+
+@pytest.fixture
+def read_only_data_dir(env: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
+    """A ``DATA_DIR`` the app user can read but not write to."""
+    folder = tmp_path / "data"
+    folder.mkdir(mode=0o500)
+    env.setenv("DATA_DIR", str(folder))
+    yield folder
+    folder.chmod(0o700)
 
 
 def test_invalid_configuration_exits_with_clear_message(
@@ -25,6 +46,25 @@ def test_invalid_configuration_exits_with_clear_message(
     err = capsys.readouterr().err
     assert "marten: invalid configuration:" in err
     assert "APP_SECRET_KEY: required setting is missing" in err
+    assert "Traceback" not in err
+
+
+@needs_non_root
+@pytest.mark.parametrize("reload", [False, True])
+def test_serve_rejects_a_data_dir_it_cannot_write_to(
+    env: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    read_only_data_dir: Path,
+    reload: bool,
+) -> None:
+    servers = record_servers(env)
+    env.setattr("uvicorn.run", lambda app, **kwargs: servers.append(app))
+    args = ["serve", "--reload"] if reload else ["serve"]
+    assert cli.main(args) == cli.EXIT_CONFIGURATION_ERROR
+    assert servers == []
+    err = capsys.readouterr().err
+    assert f"DATA_DIR: {read_only_data_dir} is not writable" in err
+    assert f"uid {os.geteuid()}" in err
     assert "Traceback" not in err
 
 

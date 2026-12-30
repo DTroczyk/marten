@@ -89,6 +89,14 @@ check "hash-password needs no settings" '$argon2id' \
 check "invalid configuration exits with 2" "2" \
     "$(run "$IMAGE" >/dev/null 2>&1 && echo 0 || echo $?)"
 
+# With an explicit user the entrypoint does not chown /data (owned by 1000 in the image).
+check "explicit user without write access to /data exits with 2" "2" \
+    "$(run --user 4321:4321 -e APP_PASSWORD_HASH="$HASH" -e APP_SECRET_KEY="$KEY" "$IMAGE" \
+        >/dev/null 2>&1 && echo 0 || echo $?)"
+check "explicit user without write access to /data gets a clear message" "1" \
+    "$(run --user 4321:4321 -e APP_PASSWORD_HASH="$HASH" -e APP_SECRET_KEY="$KEY" "$IMAGE" 2>&1 \
+        | grep -cF 'DATA_DIR: /data is not writable (owner uid 1000); the app runs as uid 4321')"
+
 docker run -d --name "$NAME" -e APP_PASSWORD_HASH="$HASH" -e APP_SECRET_KEY="$KEY" \
     -e BASE_PATH=/marten --health-interval=2s --health-start-period=2s "$IMAGE" >/dev/null
 trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true' EXIT

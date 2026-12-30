@@ -1,7 +1,6 @@
 """Tests for discovering script folders and reading script.yaml files."""
 
 import logging
-import os
 import time
 from pathlib import Path
 from typing import Any
@@ -18,10 +17,10 @@ from marten.manifest.discovery import (
     load_script,
     scan_signature,
 )
+from tests.conftest import needs_non_root
 
 VALID = "name: Demo\nrun:\n  target: local\n  command: main.py\n"
 HOSTS = frozenset({"host"})
-needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
 
 
 def add_script(root: Path, script_id: str, manifest: str | bytes, command: bool = True) -> Path:
