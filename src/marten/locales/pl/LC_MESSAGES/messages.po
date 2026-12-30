@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-30 17:18+0000\n"
+"POT-Creation-Date: 2026-12-30 18:57+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -404,6 +404,23 @@ msgstr ""
 "Nie ma jeszcze skryptów. Dodaj do folderu skryptów folder z plikiem "
 "script.yaml."
 
+#: src/marten/web/templates/_stop_form.html
+msgid "Stop this run?"
+msgstr "Zatrzymać to uruchomienie?"
+
+#: src/marten/web/templates/_stop_form.html
+#, python-format
+msgid "Stop run #%(id)s"
+msgstr "Zatrzymaj uruchomienie #%(id)s"
+
+#: src/marten/web/templates/_stop_form.html
+msgid "Stop"
+msgstr "Zatrzymaj"
+
+#: src/marten/web/templates/_stop_form.html
+msgid "Stopping…"
+msgstr "Zatrzymywanie…"
+
 #: src/marten/web/templates/base.html
 msgid "Main navigation"
 msgstr "Nawigacja główna"
@@ -494,6 +511,14 @@ msgstr "Uruchomienie #%(id)s"
 #: src/marten/web/templates/run.html
 msgid "Exit code"
 msgstr "Kod wyjścia"
+
+#: src/marten/web/templates/run.html
+msgid ""
+"The run was not stopped because Marten is shutting down; it ends as "
+"interrupted."
+msgstr ""
+"Uruchomienie nie zostało zatrzymane, ponieważ Marten jest zamykany; "
+"zakończy się jako przerwane."
 
 #: src/marten/web/templates/run.html
 msgid "Parameters"

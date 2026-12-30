@@ -6,7 +6,7 @@ All notable changes to Marten are documented in this file. The format is based o
 
 ### Added
 
-- Runs can now be stopped, and queued runs taken out of the queue (core only; the "Stop" button follows): the process group is ended as on timeout, the run log says `marten: stopped from the panel`, and the run gets the new final status `stopped` and the new event `RunStopped` (Warning), not `RunFailed` or `RunTimedOut`. A database migration adds the status; downgrading turns stopped runs into `interrupted` ([#127](https://github.com/DTroczyk/marten/issues/127)).
+- A "Stop" button on the run page and next to running and queued runs on the script page stops a run, or takes a queued run out of the queue, after a confirmation; the page shows "Stopping…" until the run has ended. The process group is ended as on timeout, the run log says `marten: stopped from the panel`, and the run gets the new final status `stopped` and the new event `RunStopped` (Warning), not `RunFailed` or `RunTimedOut`. A database migration adds the status; downgrading turns stopped runs into `interrupted` ([#127](https://github.com/DTroczyk/marten/issues/127)).
 
 ### Changed
 

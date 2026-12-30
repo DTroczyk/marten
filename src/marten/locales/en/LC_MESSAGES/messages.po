@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-30 17:18+0000\n"
+"POT-Creation-Date: 2026-12-30 18:57+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -384,6 +384,23 @@ msgid ""
 "folder."
 msgstr ""
 
+#: src/marten/web/templates/_stop_form.html
+msgid "Stop this run?"
+msgstr ""
+
+#: src/marten/web/templates/_stop_form.html
+#, python-format
+msgid "Stop run #%(id)s"
+msgstr ""
+
+#: src/marten/web/templates/_stop_form.html
+msgid "Stop"
+msgstr ""
+
+#: src/marten/web/templates/_stop_form.html
+msgid "Stopping…"
+msgstr ""
+
 #: src/marten/web/templates/base.html
 msgid "Main navigation"
 msgstr ""
@@ -471,6 +488,12 @@ msgstr ""
 
 #: src/marten/web/templates/run.html
 msgid "Exit code"
+msgstr ""
+
+#: src/marten/web/templates/run.html
+msgid ""
+"The run was not stopped because Marten is shutting down; it ends as "
+"interrupted."
 msgstr ""
 
 #: src/marten/web/templates/run.html

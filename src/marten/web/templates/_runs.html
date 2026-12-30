@@ -1,7 +1,9 @@
 {#- Runs, polled for changes; context: runs, show_script, script_names (names by script id), poll_url, older_url and newest_url
-    (links to other pages or none), filtered (whether the runs are filtered or paged).
+    (links to other pages or none), filtered (whether the runs are filtered or paged), stop_buttons (whether running and
+    queued runs get a "Stop" button) and stopping_ids (ids of runs being stopped).
     Below 600 px every row is a card; data-label names a cell there, as the header is hidden. -#}
 {% from "_labels.html" import status_badge, run_trigger, timestamp with context %}
+{% from "_stop_form.html" import stop_form, stopping_note with context %}
 <div class="runs" hx-get="{{ poll_url }}" hx-trigger="every 15s" hx-swap="outerHTML">
   {% if runs %}
   <div class="overflow-auto">
@@ -23,7 +25,10 @@
           {% if show_script %}
           <td class="run-script" data-label="{{ _('Script') }}"><a href="{{ url_path('script_detail', script_id=run.script_id) }}">{{ script_names.get(run.script_id, run.script_id) }}</a></td>
           {% endif %}
-          <td class="run-status">{{ status_badge(run.status) }}</td>
+          <td class="run-status">{{ status_badge(run.status) }}
+            {%- if stop_buttons and run.status.value in ("running", "queued") %}
+            {% if run.id in stopping_ids %}{{ stopping_note() }}{% else %}{{ stop_form(run, compact=true) }}{% endif %}
+            {%- endif %}</td>
           <td data-label="{{ _('Trigger') }}">{{ run_trigger(run.trigger) }}</td>
           <td data-label="{{ _('Started') }}">{% if run.started_at %}{{ timestamp(run.started_at) }}{% else %}—{% endif %}</td>
           <td data-label="{{ _('Duration') }}">{% if run.duration_ms is not none %}{{ run.duration_ms | duration }}{% else %}—{% endif %}</td>

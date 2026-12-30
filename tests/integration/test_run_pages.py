@@ -53,9 +53,10 @@ class Panel:
         await asyncio.wait_for(self.runs.wait(run_id), 30)
         return run_id
 
-    def use_gated_executor(self) -> GatedExecutor:
-        """Replace the app's run service with one whose runs the test starts and ends."""
-        executor = GatedExecutor()
+    def use_gated_executor(self, executor: GatedExecutor | None = None) -> GatedExecutor:
+        """Replace the app's run service with one whose runs the test starts and ends
+        (with ``executor``, by default a new :class:`GatedExecutor`)."""
+        executor = executor if executor is not None else GatedExecutor()
         settings = self.app.state.settings
         self.app.state.runs = RunService(
             settings=settings,

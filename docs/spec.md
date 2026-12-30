@@ -272,9 +272,10 @@ The panel executes arbitrary code by design. It is protected by access control, 
 - Language switcher on every page, including the login page (§10).
 - The running version ("Marten 0.2.0") in the footer of every page for signed-in users; the login page and other pages for visitors who are not signed in do not show it.
 - Scripts: list with status of the last run, next scheduled run, "Run" button.
-- Script detail: description, parameter form, schedule, one-time run form (date/time), run history.
+- Script detail: description, parameter form, schedule, one-time run form (date/time), run history. Running and queued runs in the history have a small "Stop" button.
 - Runs: every run, newest first, filtered by script and status (query parameters, so filters work without JavaScript), paged by run id ("Older runs").
-- Run detail: status, trigger, target, parameters, timings, exit code, live log (SSE), "Run again with the same parameters", output files. Parameter values (here and in pending one-time runs) are shown with the script's current secret values and the app's secret settings masked; when those cannot be read (the script is gone, its `script.yaml` is invalid, `secrets.env` cannot be read, a secret is too short to be masked), the values are hidden.
+- Run detail: status, trigger, target, parameters, timings, exit code, live log (SSE), "Run again with the same parameters", output files. While the run is `running` or `queued` it has a "Stop" button. Parameter values (here and in pending one-time runs) are shown with the script's current secret values and the app's secret settings masked; when those cannot be read (the script is gone, its `script.yaml` is invalid, `secrets.env` cannot be read, a secret is too short to be masked), the values are hidden.
+- Stopping a run (ADR 0011): the "Stop" button is a CSRF-protected form posted to `POST /runs/{id}/stop`. With JavaScript, htmx asks for a confirmation first ("Stop this run?", for running and queued runs alike, as a queued run may start before the answer) and reloads the page; without it the form is posted at once and leads to the run page. Once a stop is requested the page shows "Stopping…" instead of the button until the run has ended; the run page then reloads with the final status (usually `stopped`) and the script page shows it at its next refresh. During app shutdown a stop is refused (503) and the run ends `interrupted`.
 - Output files (local runs): the files in the run's `RUN_OUTPUT_DIR`, subfolders included, with size and time of the last change (at most 200, sorted by path; symbolic links and special files are left out). Files with a text suffix (`.md`, `.txt`, `.log`, `.json`, `.csv`, `.yaml`, ...) up to 1 MiB that are valid UTF-8 get a preview page with a "Copy" button; the preview is plain text (Markdown is not rendered), with secrets masked like parameter values and hidden when they cannot be masked. Every file can be downloaded as it is (not masked). Paths are checked to stay inside the output folder without following symbolic links. While a run is active the list shows the files at the time the page loads.
 - Editor (M2): files of a script, create from template, Git history.
 
@@ -322,7 +323,7 @@ Marten should fit into existing self-hosted setups instead of assuming one tool.
 ### Notifications (M2)
 
 - Sent through [Apprise](https://github.com/caronc/apprise) to every URL in `NOTIFY_URLS`, so Discord, Telegram, Slack, Gotify, ntfy, Pushover, e-mail and others work without code changes.
-- Sent when a run fails or times out, unless the manifest sets `notify: false`. Content: script name, status and duration, plus a link to the run when `PUBLIC_URL` is set (scheduled runs have no request to derive the address from).
+- Sent when a run fails or times out, unless the manifest sets `notify: false`. A run `stopped` from the panel is not notified (ADR 0011): stopping is the owner's own decision, not a failure. Content: script name, status and duration, plus a link to the run when `PUBLIC_URL` is set (scheduled runs have no request to derive the address from).
 - Delivery never blocks the event loop and never fails a run; failures are written to the app log.
 - `NOTIFY_URLS` contains tokens and is treated as a secret.
 
