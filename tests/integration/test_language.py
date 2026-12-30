@@ -270,7 +270,9 @@ async def test_signed_in_pages_show_the_version(lang_env: pytest.MonkeyPatch) ->
     async with running(new_app()) as client:
         await sign_in(client)
         response = await client.get("/runs")
-    assert f'<p class="app-version">Marten {__version__}</p>' in response.text
+    footer = response.text.partition("<footer")[2]
+    assert 'class="app-version"' in footer
+    assert f"Marten {__version__}" in footer
 
 
 async def test_login_page_hides_the_version(lang_env: pytest.MonkeyPatch) -> None:
