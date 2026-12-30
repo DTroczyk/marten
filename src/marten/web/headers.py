@@ -1,6 +1,7 @@
-"""Security headers added to every HTTP response of the app."""
+"""Security headers added to HTTP responses of the app."""
 
 from starlette.datastructures import MutableHeaders
+from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # No other page may show the panel in a frame, so it cannot be clickjacked (e.g. a hidden
@@ -8,6 +9,10 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 # is the current standard.
 FRAME_OPTIONS = "DENY"
 FRAME_ANCESTORS_POLICY = "frame-ancestors 'none'"
+
+# Pages for a signed-in user hold private data and the session's CSRF token: no browser or
+# proxy cache may keep them, e.g. to show them again from history after signing out.
+PRIVATE_PAGE_CACHE_CONTROL = "no-store"
 
 
 def add_frame_headers(headers: MutableHeaders) -> None:
@@ -24,8 +29,29 @@ def add_frame_headers(headers: MutableHeaders) -> None:
         headers.append("Content-Security-Policy", FRAME_ANCESTORS_POLICY)
 
 
+def _is_signed_in(scope: Scope) -> bool:
+    """Whether the request passed authentication (the templates' ``signed_in``)."""
+    return hasattr(Request(scope).state, "identity")
+
+
+def add_private_page_cache_control(headers: MutableHeaders, scope: Scope) -> None:
+    """Send an HTML response to a signed-in user with ``Cache-Control: no-store``.
+
+    A ``Cache-Control`` the response sets itself is kept.
+    """
+    if "cache-control" in headers:
+        return
+    is_html = headers.get("content-type", "").lower().startswith("text/html")
+    if is_html and _is_signed_in(scope):
+        headers["Cache-Control"] = PRIVATE_PAGE_CACHE_CONTROL
+
+
 class SecurityHeadersMiddleware:
-    """Adds the framing headers to every HTTP response, error pages and static files included."""
+    """Adds security headers to every HTTP response, error pages and static files included.
+
+    Every response gets the framing headers; an HTML response to a signed-in user also gets
+    ``Cache-Control: no-store``.
+    """
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -39,7 +65,9 @@ class SecurityHeadersMiddleware:
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 message.setdefault("headers", [])
-                add_frame_headers(MutableHeaders(scope=message))
+                headers = MutableHeaders(scope=message)
+                add_frame_headers(headers)
+                add_private_page_cache_control(headers, scope)
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
