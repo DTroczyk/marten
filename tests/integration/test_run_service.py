@@ -6,7 +6,7 @@ import logging
 import os
 import re
 from collections import defaultdict
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +17,7 @@ import pytest
 import yaml
 from pydantic import SecretStr
 from sqlalchemy import select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from marten import main
@@ -767,6 +768,180 @@ async def test_failed_insert_of_a_queued_run_after_the_running_one_ended(
     assert (await harness.row(third)).status is RunStatus.RUNNING
     await gated.wait_started(third)
     assert (await finish(harness, gated, third)).status is RunStatus.SUCCEEDED
+
+
+class PausingSessions:
+    """A sessionmaker that, once the first session (the run's insert) has committed and
+    closed, pauses forever so the test can cancel the request right after the commit.
+
+    With ``pause_second``, the second session (marking the run ``interrupted``) waits for
+    ``resume_second`` before it opens, so the test can cancel the request once more.
+    """
+
+    def __init__(self, inner: async_sessionmaker[AsyncSession], *, pause_second: bool) -> None:
+        self.inner = inner
+        self.pause_second = pause_second
+        self.calls = 0
+        self.committed = asyncio.Event()
+        self.second_entered = asyncio.Event()
+        self.resume_second = asyncio.Event()
+
+    @asynccontextmanager
+    async def __call__(self) -> AsyncIterator[AsyncSession]:
+        self.calls += 1
+        call = self.calls
+        if call == 2 and self.pause_second:
+            self.second_entered.set()
+            await self.resume_second.wait()
+        async with self.inner() as session:
+            yield session
+        if call == 1:
+            self.committed.set()
+            await asyncio.Event().wait()
+
+
+async def newest_run(harness: Harness) -> Run:
+    async with harness.sessionmaker() as session:
+        run = (await session.scalars(select(Run).order_by(Run.id.desc()).limit(1))).first()
+    assert run is not None
+    return run
+
+
+@pytest.mark.parametrize("queued", [False, True], ids=["running", "queued"])
+async def test_start_cancelled_right_after_the_commit_interrupts_the_run(
+    harness: Harness, gated: GatedExecutor, queued: bool
+) -> None:
+    harness.add_script("line", "true\n", concurrency="queue")
+    await harness.registry.reload()
+    first = await harness.service.start_run("line", RunTrigger.MANUAL, {}) if queued else None
+    if first is not None:
+        await gated.wait_started(first)
+    sessions = PausingSessions(harness.sessionmaker, pause_second=False)
+    # Only the context manager protocol of the sessionmaker is used.
+    with patch.object(harness.service, "_sessionmaker", sessions):
+        request = asyncio.create_task(harness.service.start_run("line", RunTrigger.MANUAL, {}))
+        await asyncio.wait_for(sessions.committed.wait(), 5)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+
+    run = await newest_run(harness)
+    assert run.id != first
+    assert run.status is RunStatus.INTERRUPTED
+    assert run.finished_at is not None
+    assert run_events(harness, run.id) == []
+    if first is not None:
+        assert (await finish(harness, gated, first)).status is RunStatus.SUCCEEDED
+    # The script is idle again: the next run starts at once.
+    nxt = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    await gated.wait_started(nxt)
+    assert (await finish(harness, gated, nxt)).status is RunStatus.SUCCEEDED
+    assert gated.order == ([first] if first is not None else []) + [nxt]
+
+
+async def test_start_cancelled_again_while_interrupting_the_run_still_interrupts_it(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("solo", "true\n")
+    await harness.registry.reload()
+    sessions = PausingSessions(harness.sessionmaker, pause_second=True)
+    with patch.object(harness.service, "_sessionmaker", sessions):
+        request = asyncio.create_task(harness.service.start_run("solo", RunTrigger.MANUAL, {}))
+        await asyncio.wait_for(sessions.committed.wait(), 5)
+        request.cancel()
+        await asyncio.wait_for(sessions.second_entered.wait(), 5)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        run = await newest_run(harness)
+        assert run.status is RunStatus.RUNNING
+        sessions.resume_second.set()
+        await asyncio.wait_for(harness.service.wait(run.id), 5)
+
+    run = await harness.row(run.id)
+    assert run.status is RunStatus.INTERRUPTED
+    assert run.finished_at is not None
+    assert gated.order == []
+
+
+CommitWrapper = Callable[[AsyncSession, Callable[[], Awaitable[None]]], Awaitable[None]]
+
+
+class WrappedFirstCommit:
+    """A sessionmaker whose first session (the run's insert) commits through ``wrapper``,
+    which gets the session and its real ``commit``."""
+
+    def __init__(self, inner: async_sessionmaker[AsyncSession], wrapper: CommitWrapper) -> None:
+        self.inner = inner
+        self.wrapper = wrapper
+        self.calls = 0
+
+    @asynccontextmanager
+    async def __call__(self) -> AsyncIterator[AsyncSession]:
+        self.calls += 1
+        async with self.inner() as session:
+            if self.calls > 1:
+                yield session
+                return
+            commit = session.commit
+
+            async def wrapped() -> None:
+                await self.wrapper(session, commit)
+
+            with patch.object(session, "commit", wrapped):
+                yield session
+
+
+async def test_start_cancelled_during_a_commit_that_completes_interrupts_the_run(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("solo", "true\n")
+    await harness.registry.reload()
+    committed = asyncio.Event()
+
+    async def commit_then_hang(
+        session: AsyncSession, commit: Callable[[], Awaitable[None]]
+    ) -> None:
+        await commit()
+        committed.set()
+        await asyncio.Event().wait()
+
+    sessions = WrappedFirstCommit(harness.sessionmaker, commit_then_hang)
+    with patch.object(harness.service, "_sessionmaker", sessions):
+        request = asyncio.create_task(harness.service.start_run("solo", RunTrigger.MANUAL, {}))
+        await asyncio.wait_for(committed.wait(), 5)
+        # The commit is done, but the request is cancelled before its await returns.
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+
+    run = await newest_run(harness)
+    assert run.status is RunStatus.INTERRUPTED
+    assert run.finished_at is not None
+    assert gated.order == []
+
+
+async def test_failed_commit_starts_no_interrupt_for_its_id(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("solo", "true\n")
+    await harness.registry.reload()
+
+    async def flush_then_fail(session: AsyncSession, commit: Callable[[], Awaitable[None]]) -> None:
+        await session.flush()
+        raise OperationalError("COMMIT", {}, Exception("database is locked"))
+
+    sessions = WrappedFirstCommit(harness.sessionmaker, flush_then_fail)
+    with (
+        patch.object(harness.service, "_sessionmaker", sessions),
+        pytest.raises(OperationalError, match="database is locked"),
+    ):
+        await harness.service.start_run("solo", RunTrigger.MANUAL, {})
+
+    # The insert was flushed, so the run had an id, but only its own session was opened.
+    assert sessions.calls == 1
+    assert harness.service._tasks == {}
+    assert await harness.count_runs() == 0
 
 
 async def test_different_scripts_run_in_parallel(harness: Harness, gated: GatedExecutor) -> None:

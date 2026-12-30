@@ -23,6 +23,7 @@ All notable changes to Marten are documented in this file. The format is based o
 
 ### Fixed
 
+- A run whose start was cancelled just after it was recorded (e.g. the browser disconnected while you clicked "Run") stayed "running" or "queued" in the panel until the next restart. It is now marked "interrupted" at once and never executes ([#158](https://github.com/DTroczyk/marten/issues/158)).
 - With `concurrency: queue`, a queued run whose row could not be recorded (e.g. the database stayed locked) let the next queued run start while the running one was still running. The next run now waits for the running one, so runs of one script never overlap ([#110](https://github.com/DTroczyk/marten/issues/110)).
 - A form sent with an outdated security token (e.g. after signing in again in another tab) now shows a translated "Form expired" page with a link back to the page it came from, instead of raw JSON. The action is still not performed. htmx and API requests get the same 403 JSON answer as before ([#108](https://github.com/DTroczyk/marten/issues/108)).
 - Started with an explicit non-root `user:` and a `/data` that user cannot write to, the app crashed at start with a database traceback ("unable to open database file"). It now checks `DATA_DIR` and the database files in it before it opens the database, and exits with a clear configuration error that names the path, its owner and the uid the app runs as ([#117](https://github.com/DTroczyk/marten/issues/117)).
