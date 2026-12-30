@@ -20,6 +20,7 @@ All notable changes to Marten are documented in this file. The format is based o
 ### Fixed
 
 - With `concurrency: queue`, a queued run whose row could not be recorded (e.g. the database stayed locked) let the next queued run start while the running one was still running. The next run now waits for the running one, so runs of one script never overlap ([#110](https://github.com/DTroczyk/marten/issues/110)).
+- A form sent with an outdated security token (e.g. after signing in again in another tab) now shows a translated "Form expired" page with a link back to the page it came from, instead of raw JSON. The action is still not performed. htmx and API requests get the same 403 JSON answer as before ([#108](https://github.com/DTroczyk/marten/issues/108)).
 
 ## [0.1.2] - 2026-12-23
 

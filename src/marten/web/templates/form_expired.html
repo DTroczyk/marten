@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}{{ _("Form expired") }} · Marten{% endblock %}
+{% block content %}
+<article class="narrow">
+  <h1>{{ _("Form expired") }}</h1>
+  <p class="error" role="alert">{{ _("Nothing was done because the form is no longer valid, for example after signing in again in another tab.") }}</p>
+  <p>{{ _("Open the page again and retry.") }}</p>
+  {% if back_path %}
+  <a href="{{ back_path }}">{{ _("Back to the previous page") }}</a>
+  {% else %}
+  <a href="{{ url_path('home') }}">{{ _("Back to the start page") }}</a>
+  {% endif %}
+</article>
+{% endblock %}

@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-30 11:10+0000\n"
+"POT-Creation-Date: 2026-12-30 11:46+0000\n"
 "PO-Revision-Date: 2026-12-11 13:44+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -405,6 +405,29 @@ msgstr ""
 msgid "Marten %(version)s"
 msgstr ""
 
+#: src/marten/web/templates/form_expired.html
+msgid "Form expired"
+msgstr ""
+
+#: src/marten/web/templates/form_expired.html
+msgid ""
+"Nothing was done because the form is no longer valid, for example after "
+"signing in again in another tab."
+msgstr ""
+
+#: src/marten/web/templates/form_expired.html
+msgid "Open the page again and retry."
+msgstr ""
+
+#: src/marten/web/templates/form_expired.html
+msgid "Back to the previous page"
+msgstr ""
+
+#: src/marten/web/templates/form_expired.html
+#: src/marten/web/templates/not_found.html
+msgid "Back to the start page"
+msgstr ""
+
 #: src/marten/web/templates/login.html
 msgid "Sign in"
 msgstr ""
@@ -435,10 +458,6 @@ msgstr ""
 
 #: src/marten/web/templates/not_found.html
 msgid "This page does not exist or has been deleted."
-msgstr ""
-
-#: src/marten/web/templates/not_found.html
-msgid "Back to the start page"
 msgstr ""
 
 #: src/marten/web/templates/run.html src/marten/web/templates/run_output.html
