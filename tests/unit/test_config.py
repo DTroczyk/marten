@@ -1,13 +1,12 @@
 """Tests for loading and validating settings."""
 
-import os
 from datetime import timedelta
 from ipaddress import ip_network
 from pathlib import Path
 
 import pytest
 
-from marten.config import ConfigurationError, check_data_dir_writable, load_settings
+from marten.config import ConfigurationError, load_settings
 from tests.conftest import VALID_HASH, VALID_KEY
 
 
@@ -237,48 +236,3 @@ def test_invalid_session_cookie_secure_is_rejected(env: pytest.MonkeyPatch) -> N
     [problem] = problems(env)
     assert problem.startswith("SESSION_COOKIE_SECURE: ")
     assert "'auto'" in problem
-
-
-needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="root can write to any folder")
-
-
-def test_writable_data_dir_passes_and_is_created(tmp_path: Path) -> None:
-    data_dir = tmp_path / "missing" / "data"
-    check_data_dir_writable(data_dir)
-    assert data_dir.is_dir()
-    check_data_dir_writable(data_dir)
-
-
-@needs_non_root
-def test_data_dir_without_write_permission_is_rejected(tmp_path: Path) -> None:
-    data_dir = tmp_path / "data"
-    data_dir.mkdir(mode=0o500)
-    try:
-        with pytest.raises(ConfigurationError) as info:
-            check_data_dir_writable(data_dir)
-    finally:
-        data_dir.chmod(0o700)
-    [problem] = info.value.problems
-    assert problem.startswith(f"DATA_DIR: {data_dir} is not writable; ")
-    assert f"uid {os.geteuid()} (gid {os.getegid()})" in problem
-
-
-@needs_non_root
-def test_data_dir_that_cannot_be_created_is_rejected(tmp_path: Path) -> None:
-    parent = tmp_path / "parent"
-    parent.mkdir(mode=0o500)
-    try:
-        with pytest.raises(ConfigurationError) as info:
-            check_data_dir_writable(parent / "data")
-    finally:
-        parent.chmod(0o700)
-    [problem] = info.value.problems
-    assert problem.startswith(f"DATA_DIR: cannot create {parent / 'data'} (Permission denied); ")
-    assert f"uid {os.geteuid()}" in problem
-
-
-def test_data_dir_that_is_a_file_is_rejected(tmp_path: Path) -> None:
-    data_dir = tmp_path / "data"
-    data_dir.write_text("")
-    with pytest.raises(ConfigurationError, match=r"DATA_DIR: cannot create .*\(File exists\)"):
-        check_data_dir_writable(data_dir)

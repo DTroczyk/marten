@@ -14,7 +14,8 @@ import uvicorn
 from fastapi import FastAPI
 
 from marten.auth.passwords import hash_password
-from marten.config import ConfigurationError, Settings, check_data_dir_writable, load_settings
+from marten.config import ConfigurationError, Settings, load_settings
+from marten.db.data_dir import check_data_dir_writable
 from marten.logging_setup import configure_logging
 from marten.main import begin_shutdown, create_app
 

@@ -1,5 +1,6 @@
 """Shared fixtures: an isolated, valid environment for settings."""
 
+import os
 from collections.abc import Iterator
 
 import pytest
@@ -8,6 +9,9 @@ from marten.config import SECRET_FIELDS, Settings
 
 VALID_HASH = "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaA"
 VALID_KEY = "k" * 40
+
+needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses file permissions")
+"""Marks a test that relies on file permissions, which root is not subject to."""
 
 
 @pytest.fixture

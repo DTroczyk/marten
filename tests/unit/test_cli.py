@@ -18,8 +18,7 @@ from fastapi import FastAPI
 from marten import __main__ as cli
 from marten.config import load_settings
 from marten.main import begin_shutdown, create_app
-
-needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="root can write to any folder")
+from tests.conftest import needs_non_root
 
 
 @pytest.fixture(autouse=True)

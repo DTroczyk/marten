@@ -56,7 +56,7 @@ Copy [`compose.yaml`](compose.yaml) from this repository (from the tag of the ve
 
 **`PUID` and `PGID`** (default `1000`) are the user and group ids the app runs as; the container never runs the app as root. They must be positive decimal numbers (leading zeros are accepted); 0 or a value out of range stops the container. The app runs with `PGID` as its only group, without supplementary groups. Set them to your own ids printed above, so the app can read what you create. Local scripts run as this user too, so they can read `/config` and `/data`.
 
-If you start the container with an explicit non-root `user:` instead, the entrypoint changes nothing and `./data` must already be writable by that user: otherwise the app stops at start with `DATA_DIR: /data is not writable`, naming the uid it runs as.
+If you start the container with an explicit non-root `user:` instead, the entrypoint changes nothing, so `./data` and the files in it must already be writable by that user: otherwise the app stops at start with `DATA_DIR: /data is not writable`, naming the uid it runs as.
 
 ### 3. Create the password hash and the session key
 
