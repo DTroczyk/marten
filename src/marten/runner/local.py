@@ -208,6 +208,9 @@ class LocalExecutor:
             ending = await wait_for_exit(exited, readers, request.timeout, request.stop)
         finally:
             exited.cancel()
+        if ending is Ending.STOPPED and process.returncode is not None:
+            # The script ended on its own before the stop reached it: keep its result.
+            ending = Ending.EXITED
         if ending is Ending.EXITED:
             # Background processes the script left behind end with its run.
             _signal_group(process.pid, signal.SIGKILL)

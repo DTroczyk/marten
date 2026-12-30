@@ -351,8 +351,24 @@ async def test_stopped_command_handling_sigterm_records_its_own_exit_status(
 
 async def test_stop_right_at_the_start_still_signals_the_group(host: HostConfig) -> None:
     # The stop comes before the command has reported its process group.
-    result, output = await run_and_stop(host, "sleep 300", stop_before_start=True)
+    command = "echo $$ > ~/stopped-at-start.pid; exec sleep 300"
+    result, output = await run_and_stop(host, command, stop_before_start=True)
     assert result == ExecutionResult(exit_code=-15, stopped=True)
+    assert not marten_lines(output)
+    _, pid_file = await run(
+        host, "cat ~/stopped-at-start.pid 2>/dev/null; rm -f ~/stopped-at-start.pid"
+    )
+    # No pid file: the signal came before the command got that far, so nothing is left.
+    for pid in pid_file.texts():
+        assert await remote_pid_is_gone(host, pid)
+
+
+async def test_command_ending_on_its_own_before_a_stop_keeps_its_result(
+    host: HostConfig,
+) -> None:
+    # The stop is requested before the start, but the command exits before it is signalled.
+    result, output = await run_and_stop(host, "exit 3", stop_before_start=True)
+    assert result == ExecutionResult(exit_code=3)
     assert not marten_lines(output)
 
 

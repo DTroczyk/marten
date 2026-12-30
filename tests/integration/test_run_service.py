@@ -1834,3 +1834,58 @@ async def test_stopping_a_queued_run_interrupted_meanwhile_keeps_it_interrupted(
     assert (await harness.row(second)).status is RunStatus.INTERRUPTED
     assert harness.of_type(EventType.RUN_STOPPED) == []
     assert (await finish(harness, gated, first)).status is RunStatus.SUCCEEDED
+
+
+async def test_stop_between_dequeue_and_start_stops_the_started_run(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("line", "true\n", concurrency="queue")
+    await harness.registry.reload()
+    first = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    await gated.wait_started(first)
+    second = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    service = harness.service
+    dequeue = service._dequeue
+
+    async def stopped_while_dequeued(*args: Any) -> bool:
+        started = await dequeue(*args)
+        # Left the queue, but its process has not started yet.
+        assert await service.stop_run(second) is StopResult.STOPPING
+        return started
+
+    with patch.object(service, "_dequeue", stopped_while_dequeued):
+        await finish(harness, gated, first)
+        await asyncio.wait_for(service.wait(second), 5)
+
+    run = await harness.row(second)
+    assert run.status is RunStatus.STOPPED
+    assert run.started_at is not None
+    assert run.exit_code == -15
+    assert run_events(harness, second) == [
+        EventType.RUN_STARTED,
+        EventType.RUN_OUTPUT,
+        EventType.RUN_OUTPUT,
+        EventType.RUN_STOPPED,
+    ]
+    assert harness.lines()[-2:] == [STOPPED_LINE, f"run {second}"]
+    assert STOPPED_LINE in log_text(harness, "line", second)
+
+
+async def test_stop_line_that_cannot_be_written_still_stops_the_run(
+    harness: Harness, gated: GatedExecutor, caplog: pytest.LogCaptureFixture
+) -> None:
+    harness.add_script("line", "true\n")
+    await harness.registry.reload()
+    run_id = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    await gated.wait_started(run_id)
+
+    async def broken(*args: object, **kwargs: object) -> None:
+        raise OSError("disk on fire")
+
+    with patch.object(harness.service, "_on_line", broken):
+        assert await harness.service.stop_run(run_id) is StopResult.STOPPING
+    await asyncio.wait_for(harness.service.wait(run_id), 5)
+
+    assert (await harness.row(run_id)).status is RunStatus.STOPPED
+    assert len(harness.of_type(EventType.RUN_STOPPED)) == 1
+    assert f"Cannot write the stop line to the log of run {run_id}" in caplog.text

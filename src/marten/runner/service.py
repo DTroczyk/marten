@@ -266,7 +266,8 @@ class RunService:
 
         Returns without waiting for the run to end (:meth:`wait` does). A run that ends on
         its own meanwhile keeps its real result. A second request for the same run changes
-        nothing. During shutdown nothing is stopped: the run ends ``interrupted``.
+        nothing. During shutdown nothing is stopped: the run ends ``interrupted``. If the stop
+        line cannot be written, the error goes to the app log and the run is stopped anyway.
         """
         if self._closing:
             return StopResult.SHUTTING_DOWN
@@ -277,6 +278,9 @@ class RunService:
             active.stop_requested = True
             try:
                 await self._on_line(active, "stderr", STOPPED_LINE)
+            except Exception:
+                # The run is stopped all the same; the caller is not told about the log.
+                logger.exception("Cannot write the stop line to the log of run %d", run_id)
             finally:
                 active.stop.set()
         return StopResult.STOPPING

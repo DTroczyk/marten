@@ -404,24 +404,31 @@ async def test_failed_kill_is_reported_when_the_check_cannot_run(tmp_path: Path)
 
 
 @pytest.mark.parametrize(
-    ("connection", "failure"),
+    ("connection", "reached", "failure"),
     [
-        (FakeConnection(exit_status=0), None),
-        (FakeConnection(exit_status=1, stderr="bash: kill: (-123) - No such process"), None),
+        (FakeConnection(exit_status=0), True, None),
+        (
+            FakeConnection(exit_status=1, stderr="bash: kill: (-123) - No such process"),
+            False,
+            None,
+        ),
         (
             FakeConnection(exit_status=1, stderr="zsh:kill:1: kill -123 failed: no such process"),
+            False,
             None,
         ),
         (
             FakeConnection(exit_status=1, stderr="sh: 1: kill: Operation not permitted\n"),
+            True,
             "sh: 1: kill: Operation not permitted",
         ),
-        (FakeConnection(exit_status=2), "kill exited with status 2"),
-        (FakeConnection(error=True), None),
+        (FakeConnection(exit_status=2), True, "kill exited with status 2"),
+        (FakeConnection(error=True), True, None),
     ],
 )
 async def test_signal_reports_why_kill_failed(
-    tmp_path: Path, connection: FakeConnection, failure: str | None
+    tmp_path: Path, connection: FakeConnection, reached: bool, failure: str | None
 ) -> None:
     executor = SshExecutor(make_host(tmp_path))
-    assert await executor._signal(connection.connection(), 123, signal.SIGTERM) == failure
+    result = await executor._signal(connection.connection(), 123, signal.SIGTERM)
+    assert result == (reached, failure)
