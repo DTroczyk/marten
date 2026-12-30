@@ -36,7 +36,9 @@ BATCH_SIZE = 500
 
 BATCH_BYTES = 4 * 1024 * 1024
 """Approximate size (see :func:`event_size`) of the events sent to a sink at once. The batch
-being sent is out of the buffer, so this bounds the memory held beyond :data:`BUFFER_BYTES`."""
+being sent is out of the buffer, so this roughly limits the memory held beyond
+:data:`BUFFER_BYTES`."""
+
 INTERVAL = 1.0
 """Seconds between deliveries."""
 
@@ -81,37 +83,43 @@ class _Channel:
     overflowed: int = 0
     failing: bool = False
 
-    def append(self, event: Event, max_events: int, max_bytes: int) -> None:
-        """Buffer ``event``, dropping and counting the oldest events beyond the limits.
+    def append(self, event: Event, size: int, max_events: int, max_bytes: int) -> None:
+        """Buffer ``event`` of ``size``, dropping and counting the oldest beyond the limits.
 
         The newest event is always kept, even if it alone is larger than ``max_bytes``.
         """
         self.buffer.append(event)
-        self.buffered_bytes += event_size(event)
+        self.buffered_bytes += size
         while len(self.buffer) > 1 and (
             len(self.buffer) > max_events or self.buffered_bytes > max_bytes
         ):
-            self.popleft()
+            self._popleft()
             self.overflowed += 1
-
-    def popleft(self) -> Event:
-        """Remove and return the oldest buffered event."""
-        event = self.buffer.popleft()
-        self.buffered_bytes -= event_size(event)
-        return event
 
     def take_batch(self, max_events: int, max_bytes: int) -> list[Event]:
         """Remove the oldest events up to both limits; at least one if any is buffered."""
         batch: list[Event] = []
         size = 0
         while self.buffer and len(batch) < max_events:
-            next_size = event_size(self.buffer[0])
-            if batch and size + next_size > max_bytes:
+            event, event_bytes = self._popleft()
+            if batch and size + event_bytes > max_bytes:
+                self.buffer.appendleft(event)
+                self.buffered_bytes += event_bytes
                 break
-            batch.append(self.buffer.popleft())
-            self.buffered_bytes -= next_size
-            size += next_size
+            batch.append(event)
+            size += event_bytes
         return batch
+
+    def _popleft(self) -> tuple[Event, int]:
+        """Remove the oldest buffered event; return it with its size.
+
+        The size total restarts at zero whenever the buffer is empty, so it cannot drift
+        for long if an event is ever appended from another thread mid-update.
+        """
+        event = self.buffer.popleft()
+        size = event_size(event)
+        self.buffered_bytes = self.buffered_bytes - size if self.buffer else 0
+        return event, size
 
 
 class EventDispatcher:
@@ -165,8 +173,9 @@ class EventDispatcher:
         if not self._channels or self._closed:
             return
         event = event.masked(self._masker)
+        size = event_size(event)
         for channel in self._channels:
-            channel.append(event, self._buffer_size, self._buffer_bytes)
+            channel.append(event, size, self._buffer_size, self._buffer_bytes)
 
     def start(self) -> None:
         """Start one delivery task per sink."""

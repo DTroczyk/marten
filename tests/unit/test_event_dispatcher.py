@@ -139,6 +139,59 @@ async def test_batches_are_capped_by_size_but_take_at_least_one_event() -> None:
     ]
 
 
+async def test_a_pending_batch_does_not_count_against_the_buffer_limit(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sink = FakeSink(fail_always=True)
+    line_size = event_size(output(0, "x" * 1000))
+    dispatcher = EventDispatcher(
+        [sink], buffer_bytes=2 * line_size, batch_bytes=2 * line_size, **FAST
+    )
+    dispatcher.start()
+    for number in range(2):
+        dispatcher.emit(output(number, "x" * 1000))
+    await until(lambda: sink.attempts >= 1)
+    channel = dispatcher._channels[0]
+    assert len(channel.pending) == 2
+    assert channel.buffered_bytes == 0
+    for number in range(2, 4):
+        dispatcher.emit(output(number, "x" * 1000))
+    with caplog.at_level(logging.WARNING, logger="marten.events"):
+        await dispatcher.aclose()
+    assert "dropped" not in caplog.text
+    assert "4 event(s) not delivered at shutdown" in caplog.text
+
+
+async def test_count_and_byte_limits_drop_together(caplog: pytest.LogCaptureFixture) -> None:
+    sink = FakeSink()
+    small_size = event_size(output(0, ""))
+    big_size = event_size(output(0, "x" * 1000))
+    dispatcher = EventDispatcher([sink], buffer_size=3, buffer_bytes=big_size + small_size, **FAST)
+    for number in range(4):
+        dispatcher.emit(output(number, ""))
+    dispatcher.emit(output(4, "x" * 1000))
+    with caplog.at_level(logging.WARNING, logger="marten.events"):
+        dispatcher.start()
+        await until(lambda: len(sink.events) == 2)
+        await dispatcher.aclose()
+    # The count limit dropped 0 and 1, then the byte limit dropped 2.
+    assert [e.properties["RunId"] for e in sink.events] == [3, 4]
+    drop_lines = [r.getMessage() for r in caplog.records if "dropped" in r.getMessage()]
+    assert drop_lines == ["Event sink fake: dropped 3 event(s) because its buffer was full"]
+
+
+async def test_buffered_size_restarts_at_zero_when_the_buffer_empties() -> None:
+    sink = FakeSink()
+    dispatcher = EventDispatcher([sink], **FAST)
+    dispatcher.emit(output(1, "line"))
+    channel = dispatcher._channels[0]
+    channel.buffered_bytes += 12345  # simulate drift from an unsynchronized append
+    dispatcher.start()
+    await until(lambda: len(sink.events) == 1)
+    assert channel.buffered_bytes == 0
+    await dispatcher.aclose()
+
+
 async def test_an_event_larger_than_the_byte_limit_replaces_the_buffer() -> None:
     sink = FakeSink()
     dispatcher = EventDispatcher([sink], buffer_bytes=EVENT_OVERHEAD, **FAST)
