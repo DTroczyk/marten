@@ -31,6 +31,7 @@ from marten.scheduler.service import Scheduler
 from marten.web import health, icons, language, login, run_outputs, scripts
 from marten.web import runs as run_pages
 from marten.web.errors import UnhandledErrorMiddleware
+from marten.web.headers import SecurityHeadersMiddleware
 from marten.web.i18n import I18n
 from marten.web.rendering import STATIC_DIR, create_templates
 from marten.web.security import (
@@ -149,6 +150,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_exception_handler(AuthenticationRequired, handle_authentication_required)
     app.add_exception_handler(InvalidCsrfToken, login.handle_invalid_csrf_token)
     app.add_middleware(UnhandledErrorMiddleware)
+    # Added last, so it is the outermost: the plain 500 from UnhandledErrorMiddleware gets
+    # the headers too.
+    app.add_middleware(SecurityHeadersMiddleware)
 
     prefix = settings.base_path
     app.include_router(health.router, prefix=prefix)

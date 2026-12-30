@@ -4,6 +4,10 @@ All notable changes to Marten are documented in this file. The format is based o
 
 ## [Unreleased]
 
+### Security
+
+- Every response now forbids showing the panel in a frame on another page (`X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`), so a page cannot trick you into clicking "Run now" or another button through an invisible frame ([#157](https://github.com/DTroczyk/marten/issues/157)).
+
 ### Added
 
 - The run page lists the output files a local run wrote to `RUN_OUTPUT_DIR`, with size and time. Text files (`.md`, `.txt`, `.json`, `.csv`, ... up to 1 MiB) open in a preview with a "Copy" button that also works over plain HTTP; secrets are masked in the preview like in parameter values. Every file can be downloaded as it is. Symbolic links are never listed or served. The recipes example writes its links to `links.md` ([#29](https://github.com/DTroczyk/marten/issues/29)).
