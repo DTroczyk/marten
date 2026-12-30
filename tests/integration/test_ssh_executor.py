@@ -7,7 +7,7 @@ shares them through a volume; nothing is committed. Skipped unless
 
 import asyncio
 import os
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -306,9 +306,10 @@ async def run_and_stop(
     *,
     executor: SshExecutor | None = None,
     stop_before_start: bool = False,
+    ready: Callable[[Collector], Awaitable[None]] | None = None,
 ) -> tuple[ExecutionResult, Collector]:
-    """Run ``command`` and request a stop once it has printed its first line (or before it
-    starts)."""
+    """Run ``command`` and request a stop once it has printed its first line and ``ready``
+    has returned (or before it starts)."""
     request = ExecutionRequest(Path("/scripts/x"), command, {}, timeout=60)
     collector = Collector()
     if stop_before_start:
@@ -316,6 +317,8 @@ async def run_and_stop(
     task = asyncio.create_task((executor or fast(host)).run(request, collector))
     if not stop_before_start:
         await asyncio.wait_for(collector.first_line.wait(), 20)
+        if ready is not None:
+            await ready(collector)
         request.stop.set()
     result = await asyncio.wait_for(task, 30)
     return result, collector
@@ -375,9 +378,23 @@ async def test_command_ending_on_its_own_before_a_stop_keeps_its_result(
 async def test_a_stopped_command_that_survives_sigkill_is_reported(
     host: HostConfig, caplog: pytest.LogCaptureFixture
 ) -> None:
-    command = "echo started; exec sudo -n /usr/local/bin/ignore-term 30"
-    result, output = await run_and_stop(host, command, executor=fast(host, kill_grace=0.5))
+    command = "echo $$; exec sudo -n /usr/local/bin/ignore-term 37"
+
+    async def root_sleep_running(output: Collector) -> None:
+        """Wait until the command runs as root in its group, so the stop cannot reach it."""
+        [pgid] = output.texts()
+        check = f"pgrep -g {int(pgid)} -u root -x sleep >/dev/null && echo running || true"
+        for _ in range(int(20 / POLL_INTERVAL)):
+            _, found = await run(host, check)
+            if found.texts() == ["running"]:
+                return
+            await asyncio.sleep(POLL_INTERVAL)
+        pytest.fail("the command never ran as root")
+
+    executor = fast(host, kill_grace=0.5)
+    result, output = await run_and_stop(host, command, executor=executor, ready=root_sleep_running)
     assert result.stopped
     [warning] = marten_lines(output)
     assert "could not stop process group" in warning
+    assert "Operation not permitted" in warning
     assert "may still be running" in caplog.text
