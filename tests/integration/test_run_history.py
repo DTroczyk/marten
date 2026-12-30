@@ -227,6 +227,19 @@ async def test_run_list_in_polish(history: History) -> None:
     assert "Brak uruchomień spełniających filtry." in empty
 
 
+@pytest.mark.parametrize(("language", "label"), [("en", "Stopped"), ("pl", "Zatrzymane")])
+async def test_stopped_runs_are_listed_and_filtered(
+    history: History, language: str, label: str
+) -> None:
+    stopped = await history.add_run("hello", RunStatus.STOPPED)
+    await history.add_run("hello", RunStatus.SUCCEEDED)
+    history.client.cookies.set(LANGUAGE_COOKIE, language)
+    html = (await history.client.get(f"{PREFIX}/runs", params={"status": "stopped"})).text
+    assert run_ids(html) == [stopped]
+    assert f'<option value="stopped" selected>{label}</option>' in html
+    assert f'<span class="status-icon" aria-hidden="true"></span>{label}</span>' in html
+
+
 # The run page
 
 

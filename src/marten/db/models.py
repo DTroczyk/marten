@@ -32,6 +32,7 @@ class RunStatus(StrEnum):
     TIMED_OUT = "timed_out"
     SKIPPED = "skipped"
     INTERRUPTED = "interrupted"
+    STOPPED = "stopped"
 
 
 UNFINISHED_STATUSES = (RunStatus.RUNNING, RunStatus.QUEUED)
