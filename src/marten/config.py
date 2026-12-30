@@ -367,3 +367,29 @@ def secret_setting_values(settings: Settings) -> dict[str, str]:
         if url.strip():
             secrets[f"NOTIFY_URLS item {number}"] = url.strip()
     return secrets
+
+
+def check_data_dir_writable(data_dir: Path) -> None:
+    """Create ``data_dir`` if needed and check that this process can write to it.
+
+    Started with an explicit non-root ``user:``, the image entrypoint does not fix the
+    ownership of ``/data``; without this check the app would fail later with a database
+    traceback. ``os.access`` is used instead of writing a probe file: it is cheap, leaves
+    nothing behind and reports both a wrong owner or mode and a read-only mount.
+    Raises :class:`ConfigurationError` naming the directory and the user the app runs as.
+    """
+    uid, gid = os.geteuid(), os.getegid()
+    hint = (
+        f"the app runs as uid {uid} (gid {gid}); make the folder writable by that user, "
+        "e.g. chown it to that uid on the host, or start the container without `user:` "
+        "so that the entrypoint sets the ownership from PUID/PGID"
+    )
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        raise ConfigurationError(
+            [f"DATA_DIR: cannot create {data_dir} ({reason}); {hint}"]
+        ) from None
+    if not os.access(data_dir, os.W_OK | os.X_OK):
+        raise ConfigurationError([f"DATA_DIR: {data_dir} is not writable; {hint}"])

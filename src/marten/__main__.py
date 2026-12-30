@@ -14,7 +14,7 @@ import uvicorn
 from fastapi import FastAPI
 
 from marten.auth.passwords import hash_password
-from marten.config import ConfigurationError, Settings, load_settings
+from marten.config import ConfigurationError, Settings, check_data_dir_writable, load_settings
 from marten.logging_setup import configure_logging
 from marten.main import begin_shutdown, create_app
 
@@ -73,6 +73,9 @@ class _Server(uvicorn.Server):
 
 
 def _serve(args: argparse.Namespace, settings: Settings) -> int:
+    # Checked before the app opens the database, so a DATA_DIR the app user cannot write to
+    # is a clear configuration error instead of a database traceback at startup.
+    check_data_dir_writable(settings.data_dir)
     # uvicorn would rewrite the client address and scheme from X-Forwarded-* of peers in its
     # own FORWARDED_ALLOW_IPS (127.0.0.1 by default); Marten applies TRUSTED_PROXIES itself.
     logger.info("Starting Marten on %s:%d%s", args.host, args.port, settings.base_path or "/")
