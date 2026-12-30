@@ -52,6 +52,9 @@
       {% endif %}
       {% endfor %}
     </form>
+    {% if signed_in %}
+    <p class="app-version">{{ _("Marten %(version)s", version=marten_version) }}</p>
+    {% endif %}
   </footer>
 </body>
 </html>
