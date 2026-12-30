@@ -25,6 +25,7 @@ from marten.db.types import utcnow
 from marten.events.dispatcher import EventDispatcher
 from marten.events.model import login_failed
 from marten.proxies import client_ip
+from marten.web.headers import PRIVATE_PAGE_CACHE_CONTROL
 from marten.web.rendering import render
 from marten.web.security import (
     CSRF_ERROR_DETAIL,
@@ -175,13 +176,17 @@ async def handle_invalid_csrf_token(request: Request, exc: Exception) -> Respons
         return JSONResponse({"detail": CSRF_ERROR_DETAIL}, status_code=403)
     sessions: SessionManager = request.app.state.sessions
     back_path = safe_redirect_path(referring_page(request), settings.base_path)
-    return render(
+    response = render(
         request,
         "form_expired.html",
         {"back_path": back_path},
         status_code=403,
         session=sessions.load(request) or sessions.load_login_form(request),
     )
+    # It holds the current session's token even on a public route (the language switch),
+    # where the security headers middleware does not see a signed-in request.
+    response.headers["Cache-Control"] = PRIVATE_PAGE_CACHE_CONTROL
+    return response
 
 
 @router.post("/logout", name="logout")

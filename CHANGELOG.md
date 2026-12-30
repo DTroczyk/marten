@@ -7,6 +7,7 @@ All notable changes to Marten are documented in this file. The format is based o
 ### Security
 
 - Every response now forbids showing the panel in a frame on another page (`X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`), so a page cannot trick you into clicking "Run now" or another button through an invisible frame ([#157](https://github.com/DTroczyk/marten/issues/157)).
+- Pages for a signed-in user are sent with `Cache-Control: no-store`, so the browser does not keep them (with your data and the form security token) after you sign out, e.g. to show them again with the back button ([#156](https://github.com/DTroczyk/marten/issues/156)).
 
 ### Added
 
