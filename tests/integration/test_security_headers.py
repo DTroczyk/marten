@@ -104,12 +104,12 @@ async def test_a_start_message_without_headers_gets_them() -> None:
     assert_frame_headers(response)
 
 
-@pytest.mark.parametrize("path", ["/", "/runs"])
+@pytest.mark.parametrize("path", ["/", "/runs", "/partials/runs", "/runs/999999"])
 async def test_signed_in_pages_are_not_stored(auth_env: pytest.MonkeyPatch, path: str) -> None:
     async with running(new_app()) as client:
         await sign_in(client)
         response = await client.get(path)
-    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
     assert response.headers["cache-control"] == "no-store"
 
 
@@ -155,3 +155,18 @@ async def test_non_html_responses_to_a_signed_in_user_are_not_changed() -> None:
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.get("/")
     assert "cache-control" not in response.headers
+
+
+async def test_form_expired_page_of_the_language_switch_is_not_stored(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    async with running(new_app()) as client:
+        stale_token = await sign_in(client)
+        client.cookies.clear()  # as if signed out, then signed in again in another tab
+        token = await sign_in(client)
+        response = await client.post(
+            "/language", data={"csrf_token": stale_token, "language": "pl", "next": "/"}
+        )
+    assert response.status_code == 403
+    assert token in response.text
+    assert response.headers["cache-control"] == "no-store"
