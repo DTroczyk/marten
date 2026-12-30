@@ -15,6 +15,7 @@ All notable changes to Marten are documented in this file. The format is based o
 ### Changed
 
 - The README says that the image is built for `linux/amd64` only; on an arm64 server `docker pull` fails with "no matching manifest". Multi-arch images are planned in [#36](https://github.com/DTroczyk/marten/issues/36) ([#116](https://github.com/DTroczyk/marten/issues/116)).
+- Each event sink's buffer is also capped at about 64 MiB of event text, not only at 10,000 events, so a sink that is down while scripts print long lines no longer holds gigabytes of memory. Beyond either limit the oldest events are dropped and counted in the app log as before ([#118](https://github.com/DTroczyk/marten/issues/118)).
 
 ## [0.1.2] - 2026-12-23
 

@@ -32,7 +32,7 @@ Sends events to [Seq](https://datalust.co/seq) in the Compact Log Event Format (
 Every sink gets the same treatment from the dispatcher (`marten.events.dispatcher`):
 
 - Secret values are masked before events are built, and the dispatcher masks the app's own secret settings again as a safety net. Values shorter than 4 characters are not masked; a warning names the secret, never its value. Each URL in `NOTIFY_URLS` is masked on its own too. A secret containing `{` or `}` is also masked in its escaped form inside message templates.
-- Each sink has its own buffer of up to 10,000 events. When it is full the oldest events are dropped; the number of dropped events is written to the app log at most once a minute and at shutdown.
+- Each sink has its own buffer of up to 10,000 events and about 64 MiB of event text (message, string properties and stack trace, counted in characters, plus 256 per event; output lines can be up to 1 MiB, so the count alone would not bound memory). When either limit is reached the oldest events are dropped; the number of dropped events is written to the app log at most once a minute and at shutdown.
 - Every second the sink's task sends the buffered events in batches of up to 500.
 - If a sink reports its target unavailable, the batch is kept and retried after a delay that doubles up to 30 seconds. Any other error while sending drops that batch (sending the same events again would fail the same way); such drops are logged at most once a minute, with a count. A slow or failing sink never delays the other sinks, runs or requests.
 - At shutdown the buffers are flushed for up to 5 seconds; events still not delivered are counted in the app log.

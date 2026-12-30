@@ -11,7 +11,6 @@ import logging
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from itertools import islice
 
 from marten.events.model import Event
 from marten.events.sinks.base import Sink, SinkUnavailableError
@@ -22,6 +21,15 @@ logger = logging.getLogger(__name__)
 
 BUFFER_SIZE = 10_000
 """Events kept per sink while it cannot keep up; the oldest are dropped beyond this."""
+
+BUFFER_BYTES = 64 * 1024 * 1024
+"""Approximate size (see :func:`event_size`) of the events kept per sink; the oldest are
+dropped beyond this. Output lines can be up to 1 MiB, so the count alone does not bound
+the memory a sink that is down can hold."""
+
+EVENT_OVERHEAD = 256
+"""Size added to each event for the parts :func:`event_size` does not count: the object
+itself, its timestamp and property names, numbers and the sink's framing."""
 
 BATCH_SIZE = 500
 INTERVAL = 1.0
@@ -37,17 +45,55 @@ CLOSE_TIMEOUT = 5.0
 """Seconds to flush buffered events at shutdown."""
 
 
+def event_size(event: Event) -> int:
+    """The approximate size of ``event`` for the buffer limit, in characters.
+
+    Counts the length of the message template, the string property values and the
+    exception, plus :data:`EVENT_OVERHEAD`. ``len`` of a string costs nothing and the
+    result never changes for an event, so nothing is serialized on the way to the buffer.
+    Most output is ASCII, where one character takes one byte both in memory and in the
+    JSON a sink sends.
+    """
+    size = EVENT_OVERHEAD + len(event.message_template)
+    if event.exception is not None:
+        size += len(event.exception)
+    for value in event.properties.values():
+        if isinstance(value, str):
+            size += len(value)
+    return size
+
+
 @dataclass(eq=False)
 class _Channel:
     """A sink with its buffer, the batch being delivered and its counters."""
 
     sink: Sink
-    buffer: deque[Event]
     overflow_reports: ThrottledCounter
     rejection_reports: ThrottledCounter
+    buffer: deque[Event] = field(default_factory=deque)
+    buffered_bytes: int = 0
     pending: list[Event] = field(default_factory=list)
     overflowed: int = 0
     failing: bool = False
+
+    def append(self, event: Event, max_events: int, max_bytes: int) -> None:
+        """Buffer ``event``, dropping and counting the oldest events beyond the limits.
+
+        The newest event is always kept, even if it alone is larger than ``max_bytes``.
+        """
+        self.buffer.append(event)
+        self.buffered_bytes += event_size(event)
+        while len(self.buffer) > 1 and (
+            len(self.buffer) > max_events or self.buffered_bytes > max_bytes
+        ):
+            self.popleft()
+            self.overflowed += 1
+
+    def popleft(self) -> Event:
+        """Remove and return the oldest buffered event."""
+        event = self.buffer.popleft()
+        self.buffered_bytes -= event_size(event)
+        return event
 
 
 class EventDispatcher:
@@ -63,6 +109,7 @@ class EventDispatcher:
         masker: Masker | None = None,
         *,
         buffer_size: int = BUFFER_SIZE,
+        buffer_bytes: int = BUFFER_BYTES,
         batch_size: int = BATCH_SIZE,
         interval: float = INTERVAL,
         max_backoff: float = MAX_BACKOFF,
@@ -72,12 +119,13 @@ class EventDispatcher:
         self._channels = [
             _Channel(
                 sink,
-                deque(maxlen=buffer_size),
                 ThrottledCounter(drop_report_interval),
                 ThrottledCounter(drop_report_interval),
             )
             for sink in sinks
         ]
+        self._buffer_size = buffer_size
+        self._buffer_bytes = buffer_bytes
         self._masker = masker if masker is not None else Masker()
         self._batch_size = batch_size
         self._interval = interval
@@ -98,9 +146,7 @@ class EventDispatcher:
             return
         event = event.masked(self._masker)
         for channel in self._channels:
-            if len(channel.buffer) == channel.buffer.maxlen:
-                channel.overflowed += 1
-            channel.buffer.append(event)
+            channel.append(event, self._buffer_size, self._buffer_bytes)
 
     def start(self) -> None:
         """Start one delivery task per sink."""
@@ -156,9 +202,8 @@ class EventDispatcher:
         """Send batches until the buffer is empty; return ``False`` if the sink is unavailable."""
         while True:
             if not channel.pending:
-                channel.pending = list(islice(channel.buffer, self._batch_size))
-                for _ in channel.pending:
-                    channel.buffer.popleft()
+                count = min(len(channel.buffer), self._batch_size)
+                channel.pending = [channel.popleft() for _ in range(count)]
             if not channel.pending:
                 return True
             try:

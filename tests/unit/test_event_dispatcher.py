@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
-from marten.events.dispatcher import EventDispatcher
-from marten.events.model import Event, app_error, login_failed
+from marten.events.dispatcher import EVENT_OVERHEAD, EventDispatcher, event_size
+from marten.events.model import Event, app_error, login_failed, run_output
 from marten.masking import Masker
 from tests.event_fakes import FakeSink
 
@@ -70,6 +70,79 @@ async def test_full_buffer_drops_oldest_and_reports_the_count(
     assert ips(sink.events) == ["10.0.0.2", "10.0.0.3", "10.0.0.4"]
     drop_lines = [r.getMessage() for r in caplog.records if "dropped" in r.getMessage()]
     assert drop_lines == ["Event sink fake: dropped 2 event(s) because its buffer was full"]
+
+
+def output(number: int, line: str) -> Event:
+    return run_output(
+        script="demo", run_id=number, trigger="manual", target="local", line=line, stream="stdout"
+    )
+
+
+def test_event_size_counts_text_and_a_fixed_overhead() -> None:
+    small = output(1, "")
+    large = output(1, "x" * 1000)
+    assert event_size(large) - event_size(small) == 1000
+    # Template "{Line}", properties "Marten", "demo", "manual", "local" and the empty line.
+    assert event_size(small) == EVENT_OVERHEAD + 6 + 6 + 4 + 6 + 5
+    # Template "boom", exception "Traceback" and "Marten".
+    assert event_size(app_error("boom", "Traceback")) == EVENT_OVERHEAD + 4 + 9 + 6
+
+
+async def test_buffer_over_its_byte_limit_drops_oldest_and_reports_the_count(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sink = FakeSink()
+    line_size = event_size(output(0, "x" * 1000))
+    dispatcher = EventDispatcher([sink], buffer_bytes=3 * line_size, **FAST)
+    for number in range(5):
+        dispatcher.emit(output(number, "x" * 1000))
+    with caplog.at_level(logging.WARNING, logger="marten.events"):
+        dispatcher.start()
+        await until(lambda: len(sink.events) == 3)
+        await dispatcher.aclose()
+    assert [e.properties["RunId"] for e in sink.events] == [2, 3, 4]
+    drop_lines = [r.getMessage() for r in caplog.records if "dropped" in r.getMessage()]
+    assert drop_lines == ["Event sink fake: dropped 2 event(s) because its buffer was full"]
+
+
+async def test_byte_limit_frees_the_size_of_delivered_events() -> None:
+    sink = FakeSink()
+    line_size = event_size(output(0, "x" * 1000))
+    dispatcher = EventDispatcher([sink], buffer_bytes=2 * line_size, **FAST)
+    dispatcher.start()
+    for number in range(2):
+        dispatcher.emit(output(number, "x" * 1000))
+    await until(lambda: len(sink.events) == 2)
+    for number in range(2, 4):
+        dispatcher.emit(output(number, "x" * 1000))
+    await until(lambda: len(sink.events) == 4)
+    await dispatcher.aclose()
+    assert [e.properties["RunId"] for e in sink.events] == [0, 1, 2, 3]
+
+
+async def test_an_event_larger_than_the_byte_limit_replaces_the_buffer() -> None:
+    sink = FakeSink()
+    dispatcher = EventDispatcher([sink], buffer_bytes=EVENT_OVERHEAD, **FAST)
+    dispatcher.emit(output(1, "small"))
+    dispatcher.emit(output(2, "x" * 1000))
+    dispatcher.start()
+    await until(lambda: len(sink.events) == 1)
+    await dispatcher.aclose()
+    assert [e.properties["RunId"] for e in sink.events] == [2]
+
+
+async def test_byte_limit_counts_masked_text(caplog: pytest.LogCaptureFixture) -> None:
+    sink = FakeSink()
+    secret = "s" * 1000
+    limit = 2 * event_size(output(0, "***"))
+    dispatcher = EventDispatcher([sink], Masker([secret]), buffer_bytes=limit, **FAST)
+    for number in range(2):
+        dispatcher.emit(output(number, secret))
+    with caplog.at_level(logging.WARNING, logger="marten.events"):
+        dispatcher.start()
+        await until(lambda: len(sink.events) == 2)
+        await dispatcher.aclose()
+    assert "dropped" not in caplog.text
 
 
 async def test_drop_reports_are_rate_limited(caplog: pytest.LogCaptureFixture) -> None:
