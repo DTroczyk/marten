@@ -30,7 +30,9 @@ from marten.web.security import (
     CSRF_ERROR_DETAIL,
     PUBLIC_FORM_MAX_BODY_BYTES,
     PUBLIC_FORM_MAX_FIELDS,
+    is_browser_form_post,
     public,
+    referring_page,
 )
 from marten.web.urls import safe_redirect_path, url_path
 
@@ -155,15 +157,31 @@ async def login_submit(
 
 
 async def handle_invalid_csrf_token(request: Request, exc: Exception) -> Response:
-    """Show an expired login form again with a new token; other routes get the plain 403."""
-    if getattr(request.scope.get("route"), "name", None) != "login_submit":
-        return JSONResponse({"detail": CSRF_ERROR_DETAIL}, status_code=403)
+    """Answer a request without a valid CSRF token (403); its action has not been performed.
+
+    An expired login form is shown again with a new token. Other forms posted by the browser
+    (e.g. with the token of a session replaced by signing in again in another tab) get a
+    translated page linking back to the page they came from, whose fresh token works. htmx
+    and other requests get the plain JSON answer.
+    """
     settings: Settings = request.app.state.settings
-    next_value = (await request.form()).get("next")
-    next_path = safe_redirect_path(
-        next_value if isinstance(next_value, str) else None, settings.base_path
+    if getattr(request.scope.get("route"), "name", None) == "login_submit":
+        next_value = (await request.form()).get("next")
+        next_path = safe_redirect_path(
+            next_value if isinstance(next_value, str) else None, settings.base_path
+        )
+        return _login_page(request, next_path, "form_expired", 403)
+    if not is_browser_form_post(request):
+        return JSONResponse({"detail": CSRF_ERROR_DETAIL}, status_code=403)
+    sessions: SessionManager = request.app.state.sessions
+    back_path = safe_redirect_path(referring_page(request), settings.base_path)
+    return render(
+        request,
+        "form_expired.html",
+        {"back_path": back_path},
+        status_code=403,
+        session=sessions.load(request) or sessions.load_login_form(request),
     )
-    return _login_page(request, next_path, "form_expired", 403)
 
 
 @router.post("/logout", name="logout")

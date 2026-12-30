@@ -250,6 +250,50 @@ async def test_expired_login_form_message_is_translated(lang_env: pytest.MonkeyP
     assert "Formularz wygasł. Spróbuj ponownie." in response.text
 
 
+@pytest.mark.parametrize(
+    ("language", "texts"),
+    [
+        ("en", ["<h1>Form expired</h1>", "Nothing was done", "Back to the previous page"]),
+        ("pl", ["<h1>Formularz wygasł</h1>", "Nic nie zostało zrobione", "Wróć do poprzedniej"]),
+    ],
+)
+async def test_csrf_error_page_is_translated(
+    lang_env: pytest.MonkeyPatch, language: str, texts: list[str]
+) -> None:
+    async with running(new_app()) as client:
+        await sign_in(client)
+        client.cookies.set(LANGUAGE_COOKIE, language)
+        response = await client.post(
+            "/logout", data={"csrf_token": "stale"}, headers={"Referer": "http://test/runs"}
+        )
+    assert response.status_code == 403
+    assert f'<html lang="{language}">' in response.text
+    for text in texts:
+        assert text in response.text
+
+
+async def test_switcher_with_a_stale_token_on_the_login_page(
+    lang_env: pytest.MonkeyPatch,
+) -> None:
+    async with running(new_app()) as client:
+        token = csrf_token_in((await client.get("/login")).text)
+        response = await client.post(
+            "/language",
+            data={"csrf_token": "stale", "language": "pl", "next": "/login"},
+            headers={"Referer": "http://test/login"},
+        )
+        retry = await client.post(
+            "/language",
+            data={"csrf_token": csrf_token_in(response.text), "language": "pl", "next": "/login"},
+        )
+    assert response.status_code == 403
+    assert language_cookie(response) is None
+    assert "<h1>Form expired</h1>" in response.text
+    assert '<a href="/login">Back to the previous page</a>' in response.text
+    assert csrf_token_in(response.text) == token
+    assert retry.status_code == 303
+
+
 async def test_switcher_rejects_a_token_from_another_browser(
     lang_env: pytest.MonkeyPatch,
 ) -> None:

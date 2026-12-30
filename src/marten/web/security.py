@@ -115,6 +115,23 @@ def _is_form_post(request: Request) -> bool:
     return request.method == "POST" and content_type.startswith(_FORM_TYPES)
 
 
+def is_browser_form_post(request: Request) -> bool:
+    """Whether the request is an HTML form submitted by the browser itself (not by htmx)."""
+    return request.headers.get("hx-request") != "true" and _is_form_post(request)
+
+
+def referring_page(request: Request) -> str | None:
+    """The page a form was posted from: a same-origin ``Referer`` that a GET can open.
+
+    ``None`` when there is no such Referer, or when it is a form shown again at its POST URL.
+    The result still has to pass :func:`safe_redirect_path`.
+    """
+    target = _same_origin_referer(request)
+    if target is None or not is_page_path(request, target):
+        return None
+    return target
+
+
 def _login_redirect(request: Request, target: str | None) -> Response:
     """A 303 to the login page, with ``target`` as ``next`` when it is a safe redirect path."""
     login = url_path(request, "login")
@@ -139,9 +156,7 @@ def handle_authentication_required(request: Request, exc: Exception) -> Response
         return _login_redirect(request, f"{request.url.path}{query}")
     if _is_form_post(request):
         route_name = getattr(request.scope.get("route"), "name", None)
-        target = None if route_name == "logout" else _same_origin_referer(request)
-        if target is not None and not is_page_path(request, target):
-            target = None
+        target = None if route_name == "logout" else referring_page(request)
         return _login_redirect(request, target)
     return Response(status_code=401)
 

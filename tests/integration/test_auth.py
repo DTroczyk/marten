@@ -460,12 +460,82 @@ async def test_expired_login_form_is_shown_again_with_a_new_token(
     assert retry.headers["location"] == "/runs"
 
 
-async def test_other_routes_keep_the_plain_csrf_error(auth_env: pytest.MonkeyPatch) -> None:
+async def test_form_with_a_replaced_session_token_gets_an_error_page(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    async with running(new_app()) as client:
+        stale_token = await sign_in(client)
+        client.cookies.clear()  # as if signed out, then signed in again in another tab
+        token = await sign_in(client)
+        response = await client.post(
+            "/logout",
+            data={"csrf_token": stale_token},
+            headers={"Referer": "http://test/runs?script=hello"},
+        )
+        still_signed_in = await client.get("/")
+    assert response.status_code == 403
+    assert response.headers["content-type"].startswith("text/html")
+    assert "<h1>Form expired</h1>" in response.text
+    assert "Nothing was done" in response.text
+    assert '<a href="/runs?script=hello">Back to the previous page</a>' in response.text
+    assert csrf_token_in(response.text) == token
+    assert "set-cookie" not in response.headers
+    assert still_signed_in.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"Referer": "http://evil.example/runs"},
+        {"Referer": "http://test/runs/1/rerun"},  # a GET of it would fail
+        {"Referer": "http://test/elsewhere"},
+    ],
+)
+async def test_csrf_error_page_links_home_without_a_page_to_return_to(
+    auth_env: pytest.MonkeyPatch, headers: dict[str, str]
+) -> None:
     async with running(new_app()) as client:
         await sign_in(client)
-        response = await client.post("/logout", data={"csrf_token": "nope"})
+        response = await client.post("/logout", data={"csrf_token": "nope"}, headers=headers)
     assert response.status_code == 403
-    assert response.json() == {"detail": "CSRF token missing or invalid"}
+    assert '<a href="/">Back to the start page</a>' in response.text
+    assert "evil.example" not in response.text
+
+
+async def test_csrf_error_page_under_base_path(auth_env: pytest.MonkeyPatch) -> None:
+    auth_env.setenv("BASE_PATH", "/marten")
+    async with running(new_app()) as client:
+        await sign_in(client, prefix="/marten")
+        outside = await client.post(
+            "/marten/logout", data={"csrf_token": "nope"}, headers={"Referer": "http://test/runs"}
+        )
+        inside = await client.post(
+            "/marten/logout",
+            data={"csrf_token": "nope"},
+            headers={"Referer": "http://test/marten/runs"},
+        )
+    assert '<a href="/marten/">Back to the start page</a>' in outside.text
+    assert '<a href="/marten/runs">Back to the previous page</a>' in inside.text
+
+
+async def test_htmx_and_api_requests_keep_the_plain_csrf_error(
+    auth_env: pytest.MonkeyPatch,
+) -> None:
+    async with running(new_app()) as client:
+        await sign_in(client)
+        htmx_form = await client.post(
+            "/logout", data={"csrf_token": "nope"}, headers={"HX-Request": "true"}
+        )
+        htmx_header = await client.post(
+            "/logout", headers={CSRF_HEADER: "nope", "HX-Request": "true"}
+        )
+        json_body = await client.post("/logout", json={"csrf_token": "nope"})
+        still_signed_in = await client.get("/")
+    for response in (htmx_form, htmx_header, json_body):
+        assert response.status_code == 403
+        assert response.json() == {"detail": "CSRF token missing or invalid"}
+    assert still_signed_in.status_code == 200
 
 
 async def test_htmx_header_carries_the_csrf_token(auth_env: pytest.MonkeyPatch) -> None:

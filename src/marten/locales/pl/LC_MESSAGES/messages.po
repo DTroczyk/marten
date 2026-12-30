@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-30 11:10+0000\n"
+"POT-Creation-Date: 2026-12-30 11:46+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -425,6 +425,31 @@ msgstr "Język"
 msgid "Marten %(version)s"
 msgstr "Marten %(version)s"
 
+#: src/marten/web/templates/form_expired.html
+msgid "Form expired"
+msgstr "Formularz wygasł"
+
+#: src/marten/web/templates/form_expired.html
+msgid ""
+"Nothing was done because the form is no longer valid, for example after "
+"signing in again in another tab."
+msgstr ""
+"Nic nie zostało zrobione, bo formularz stracił ważność, na przykład po "
+"ponownym zalogowaniu w innej karcie."
+
+#: src/marten/web/templates/form_expired.html
+msgid "Open the page again and retry."
+msgstr "Otwórz stronę ponownie i spróbuj jeszcze raz."
+
+#: src/marten/web/templates/form_expired.html
+msgid "Back to the previous page"
+msgstr "Wróć do poprzedniej strony"
+
+#: src/marten/web/templates/form_expired.html
+#: src/marten/web/templates/not_found.html
+msgid "Back to the start page"
+msgstr "Wróć na stronę główną"
+
 #: src/marten/web/templates/login.html
 msgid "Sign in"
 msgstr "Zaloguj"
@@ -456,10 +481,6 @@ msgstr "Nie znaleziono"
 #: src/marten/web/templates/not_found.html
 msgid "This page does not exist or has been deleted."
 msgstr "Ta strona nie istnieje lub została usunięta."
-
-#: src/marten/web/templates/not_found.html
-msgid "Back to the start page"
-msgstr "Wróć na stronę główną"
 
 #: src/marten/web/templates/run.html src/marten/web/templates/run_output.html
 #, python-format
@@ -557,7 +578,9 @@ msgstr[2] "Wyświetlono tylko pierwszych %(num)s plików."
 
 #: src/marten/web/templates/run.html
 msgid "No output files yet. Reload the page to see files the script writes."
-msgstr "Nie ma jeszcze plików wynikowych. Odśwież stronę, aby zobaczyć pliki zapisane przez skrypt."
+msgstr ""
+"Nie ma jeszcze plików wynikowych. Odśwież stronę, aby zobaczyć pliki "
+"zapisane przez skrypt."
 
 #: src/marten/web/templates/run.html
 msgid "This run wrote no output files."
@@ -605,7 +628,9 @@ msgstr "Nie udało się skopiować. Zaznacz tekst i skopiuj go."
 msgid ""
 "The content is hidden because the script's secrets cannot be read to mask"
 " them. Download the file to see it."
-msgstr "Treść jest ukryta, bo nie można odczytać sekretów skryptu, aby ją zamaskować. Pobierz plik, aby ją zobaczyć."
+msgstr ""
+"Treść jest ukryta, bo nie można odczytać sekretów skryptu, aby ją "
+"zamaskować. Pobierz plik, aby ją zobaczyć."
 
 #: src/marten/web/templates/run_output.html
 msgid "This file is too large to preview. Download it to see it."
