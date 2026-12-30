@@ -10,13 +10,18 @@ Runs of one script never overlap. A request for a script with an unfinished run 
 as ``skipped`` (``concurrency: skip``) or waits as ``queued`` until every earlier run of the
 script has ended (``concurrency: queue``, first come, first served). Runs of different
 scripts run in parallel.
+
+A run that has not ended can be stopped (:meth:`RunService.stop_run`, ADR 0011): a running
+run is terminated as on timeout, a queued one leaves the queue without starting; both end
+``stopped`` with ``RunStopped``.
 """
 
 import asyncio
 import logging
-from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass, replace
+from collections.abc import Awaitable, Callable, Collection, Mapping
+from dataclasses import dataclass, field, replace
 from datetime import datetime
+from enum import StrEnum
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -35,6 +40,7 @@ from marten.events.model import (
     run_output,
     run_skipped,
     run_started,
+    run_stopped,
     run_timed_out,
 )
 from marten.logs.live import LiveLog
@@ -74,7 +80,22 @@ FINISH_RETRY_DELAY = 1.0
 CLOSE_TIMEOUT = 10.0
 """Seconds :meth:`RunService.aclose` waits for ended runs to finish deleting old runs."""
 
+STOPPED_LINE = "marten: stopped from the panel"
+"""The stderr line a run's log gets when the owner stops the run (ADR 0011)."""
+
 logger = logging.getLogger(__name__)
+
+
+class StopResult(StrEnum):
+    """What :meth:`RunService.stop_run` did."""
+
+    STOPPING = "stopping"
+    """The run is being stopped (also when it already was); it ends shortly, as ``stopped``
+    unless it ends on its own first."""
+    NOT_ACTIVE = "not_active"
+    """No such run is running or queued: it has ended or never existed."""
+    SHUTTING_DOWN = "shutting_down"
+    """The app is shutting down; the run ends ``interrupted`` like every other active run."""
 
 
 @dataclass(frozen=True)
@@ -107,6 +128,10 @@ class _ActiveRun:
     secrets_hold: SecretHold
     """Released once the run has ended."""
     task: asyncio.Task[None] | None = None
+    stop_requested: bool = False
+    """Set at once by :meth:`RunService.stop_run`; a queued run then never starts."""
+    stop: asyncio.Event = field(default_factory=asyncio.Event)
+    """Set once the stop line is in the log; tells the executor to stop the process."""
 
 
 class RunService:
@@ -229,6 +254,32 @@ class RunService:
         task = self._tasks.get(run_id)
         if task is not None:
             await asyncio.wait({task})
+
+    async def stop_run(self, run_id: int) -> StopResult:
+        """Stop a running run, or take a queued run out of the queue (ADR 0011).
+
+        The run's log gets :data:`STOPPED_LINE`, then a running run's process is terminated
+        as on timeout (SIGTERM, SIGKILL after the grace period) and the run is recorded
+        ``stopped`` with ``RunStopped``. A queued run never starts: it is recorded ``stopped``
+        without ``started_at`` and gets ``RunStopped`` without ``RunStarted``; runs queued
+        behind it keep their order and still wait for the run before it.
+
+        Returns without waiting for the run to end (:meth:`wait` does). A run that ends on
+        its own meanwhile keeps its real result. A second request for the same run changes
+        nothing. During shutdown nothing is stopped: the run ends ``interrupted``.
+        """
+        if self._closing:
+            return StopResult.SHUTTING_DOWN
+        active = self._runs.get(run_id)
+        if active is None:
+            return StopResult.NOT_ACTIVE
+        if not active.stop_requested:
+            active.stop_requested = True
+            try:
+                await self._on_line(active, "stderr", STOPPED_LINE)
+            finally:
+                active.stop.set()
+        return StopResult.STOPPING
 
     async def display_masker(self, script_id: str) -> Masker | None:
         """A masker for the current secret values of a script, to show stored run data.
@@ -443,8 +494,9 @@ class RunService:
     def _release_after(
         self, script_id: str, ended: asyncio.Future[None], previous: asyncio.Future[None] | None
     ) -> None:
-        """Release a run that was not recorded once ``previous`` (the script's earlier run)
-        has ended, so a run queued behind it never overlaps the earlier one."""
+        """Release a run that was not recorded, or was stopped in the queue, once ``previous``
+        (the script's earlier run) has ended, so a run queued behind it never overlaps the
+        earlier one."""
         if previous is None or previous.done():
             self._release(script_id, ended)
         else:
@@ -502,7 +554,8 @@ class RunService:
 
         A run that waited reads its secrets again when it starts; a secret missing by then
         fails the run like a process that cannot start, and so does an unexpected error
-        (:meth:`_fail_internal`).
+        (:meth:`_fail_internal`). A run stopped while it waits never starts
+        (:meth:`_stop_queued`).
         Once the run has ended, its log is closed and old runs of the script are deleted.
         """
         loop = asyncio.get_running_loop()
@@ -510,8 +563,9 @@ class RunService:
         try:
             try:
                 if previous is not None:
-                    # asyncio.wait, unlike awaiting the future, never cancels it.
-                    await asyncio.wait({previous})
+                    if not await self._wait_turn(active, previous):
+                        await self._record_end(active, partial(self._stop_queued, active))
+                        return
                     if not await self._dequeue(active):
                         return
                     started = loop.time()
@@ -522,17 +576,33 @@ class RunService:
                 )
                 await self._fail_internal(active, round((loop.time() - started) * 1000))
             else:
-                await self._record_end(active, result, round((loop.time() - started) * 1000))
+                duration_ms = round((loop.time() - started) * 1000)
+                await self._record_end(active, partial(self._finish, active, result, duration_ms))
         finally:
             try:
                 # The log is complete before readers learn that the run has ended.
                 await active.log.close()
                 active.broker.close()
                 self._runs.pop(active.run_id, None)
-                self._release(active.script_id, active.ended)
+                # A run stopped in the queue is released only once the run before it has
+                # ended, so the runs queued behind it never overlap that one.
+                self._release_after(active.script_id, active.ended, previous)
             finally:
                 active.secrets_hold.release()
         await self._apply_retention(active.script_id, prepared.manifest)
+
+    async def _wait_turn(self, active: _ActiveRun, previous: asyncio.Future[None]) -> bool:
+        """Wait until ``previous`` (the script's earlier run) has ended; return ``False`` if
+        the run was stopped first."""
+        stopped = asyncio.create_task(active.stop.wait())
+        waits: set[asyncio.Future[Any]] = {previous, stopped}
+        try:
+            # asyncio.wait, unlike awaiting the future, never cancels it.
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stopped.cancel()
+        # Checked here, not through `stopped`: the stop line may still be being written.
+        return not active.stop_requested
 
     async def _run(
         self, active: _ActiveRun, prepared: _PreparedRun, *, refetch_secrets: bool
@@ -548,17 +618,15 @@ class RunService:
             await self._on_line(active, "stderr", f"marten: {exc}")
             return ExecutionResult(exit_code=CANNOT_START_EXIT_CODE)
 
-    async def _record_end(
-        self, active: _ActiveRun, result: ExecutionResult, duration_ms: int
-    ) -> None:
-        """Record how the run ended with :meth:`_finish`, trying once more after
-        :data:`FINISH_RETRY_DELAY` seconds if that fails; never raises.
+    async def _record_end(self, active: _ActiveRun, record: Callable[[], Awaitable[None]]) -> None:
+        """Record how the run ended with ``record`` (:meth:`_finish` or :meth:`_stop_queued`),
+        trying once more after :data:`FINISH_RETRY_DELAY` seconds if that fails; never raises.
 
-        If the second attempt fails too, the run stays ``running`` until the next start of
-        the app marks it ``interrupted``.
+        If the second attempt fails too, the run stays ``running`` or ``queued`` until the
+        next start of the app marks it ``interrupted``.
         """
         try:
-            await self._finish(active, result, duration_ms)
+            await record()
         except Exception:
             logger.warning(
                 "Recording the end of run %d failed; retrying", active.run_id, exc_info=True
@@ -567,10 +635,10 @@ class RunService:
             return
         await asyncio.sleep(FINISH_RETRY_DELAY)
         try:
-            await self._finish(active, result, duration_ms)
+            await record()
         except Exception:
             logger.exception(
-                "Cannot record the end of run %d of %s; it stays running until the app restarts",
+                "Cannot record the end of run %d of %s; it stays unfinished until the app restarts",
                 active.run_id,
                 active.script_id,
             )
@@ -590,7 +658,16 @@ class RunService:
         except Exception:
             logger.exception("Cannot write the internal error to the log of run %d", active.run_id)
         result = ExecutionResult(exit_code=CANNOT_START_EXIT_CODE)
-        await self._record_end(active, result, duration_ms)
+        await self._record_end(active, partial(self._finish, active, result, duration_ms))
+
+    async def _stop_queued(self, active: _ActiveRun) -> None:
+        """Record a queued run that was stopped before it started ``stopped`` and emit
+        ``RunStopped`` with ``DurationMs`` 0 (it gets no ``RunStarted``)."""
+        updated = await self._update_active(
+            [active.run_id], status=RunStatus.STOPPED, finished_at=utcnow()
+        )
+        if updated:  # else interrupted by the shutdown meanwhile
+            self._emit(active, partial(run_stopped, duration_ms=0))
 
     async def _dequeue(self, active: _ActiveRun) -> bool:
         """Record a queued run ``running`` and emit ``RunStarted``.
@@ -628,6 +705,7 @@ class RunService:
             command=prepared.manifest.run.command,
             environment=environment,
             timeout=prepared.manifest.timeout.total_seconds(),
+            stop=active.stop,
         )
 
     async def _on_line(self, active: _ActiveRun, stream: Stream, text: str) -> None:
@@ -654,7 +732,9 @@ class RunService:
 
     async def _finish(self, active: _ActiveRun, result: ExecutionResult, duration_ms: int) -> None:
         """Record how the run ended and emit the matching event."""
-        if result.timed_out:
+        if result.stopped:
+            status = RunStatus.STOPPED
+        elif result.timed_out:
             status = RunStatus.TIMED_OUT
         elif result.exit_code == 0:
             status = RunStatus.SUCCEEDED
@@ -669,7 +749,9 @@ class RunService:
         )
         if not updated:  # interrupted by the shutdown meanwhile
             return
-        if status is RunStatus.TIMED_OUT:
+        if status is RunStatus.STOPPED:
+            self._emit(active, partial(run_stopped, duration_ms=duration_ms))
+        elif status is RunStatus.TIMED_OUT:
             self._emit(active, partial(run_timed_out, duration_ms=duration_ms))
         elif status is RunStatus.SUCCEEDED:
             self._emit(active, partial(run_finished, duration_ms=duration_ms))
