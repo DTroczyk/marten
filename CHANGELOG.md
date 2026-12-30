@@ -4,6 +4,10 @@ All notable changes to Marten are documented in this file. The format is based o
 
 ## [Unreleased]
 
+### Changed
+
+- The recipes example now fetches the recipes behind its links, one after another: it reads the page's schema.org recipe data first and asks Ollama (URL from the `OLLAMA_URL` secret, model chosen in the new `model` parameter) only for pages without it. It writes them to `recipes.md` (instead of `links.md`) in a plain interim layout; the final format is still to be decided. A link that fails leaves a short note and the others continue; the run fails only when no recipe was produced ([#137](https://github.com/DTroczyk/marten/issues/137)).
+
 ## [0.2.0] - 2026-12-30
 
 Output files with preview and "Copy" on the run page, the running version in the footer, security headers and a batch of fixes. Upgrading is recommended.
