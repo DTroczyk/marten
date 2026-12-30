@@ -16,6 +16,7 @@ import asyncio
 import logging
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -223,8 +224,8 @@ class RunService:
         return LiveLog(active.broker, active.log) if active is not None else None
 
     async def wait(self, run_id: int) -> None:
-        """Wait until the run has ended and its old runs are deleted; returns at once for runs
-        that are done."""
+        """Wait until the run has ended and its old runs are deleted, or until a run whose start
+        was cancelled is marked ``interrupted``; returns at once for runs that are done."""
         task = self._tasks.get(run_id)
         if task is not None:
             await asyncio.wait({task})
@@ -331,13 +332,15 @@ class RunService:
         the request was cancelled (e.g. the client disconnected), is marked ``interrupted``
         (:meth:`_interrupt_unstarted`): no task would ever end it.
         """
+        now = utcnow()
         run = Run(
             script_id=script_id,
             trigger=trigger,
             target=prepared.manifest.run.target,
             status=RunStatus.QUEUED if queued else RunStatus.RUNNING,
             params=dict(prepared.params),
-            started_at=None if queued else utcnow(),
+            created_at=now,
+            started_at=None if queued else now,
         )
         committed = False
         try:
@@ -349,15 +352,15 @@ class RunService:
                 # aclose() ran while this request awaited; it cannot see this run any more.
                 raise ShuttingDownError
         except BaseException as exc:
-            # The id is set once the insert has run. A commit whose await was cancelled
-            # still completes in the database thread, so the row may exist; a commit that
-            # failed was rolled back, and its id may already belong to another run.
+            # The id is set once the insert has run. A cancelled commit may still have
+            # committed the row: aiosqlite runs a queued COMMIT on its worker thread even
+            # when the await for it is cancelled. A commit that raised was rolled back.
             if committed or (run.id is not None and not isinstance(exc, Exception)):
-                await self._interrupt_unstarted(run.id)
+                await self._interrupt_unstarted(run)
             raise
         return run
 
-    async def _interrupt_unstarted(self, run_id: int) -> None:
+    async def _interrupt_unstarted(self, run: Run) -> None:
         """Mark a recorded run that no task will execute ``interrupted``.
 
         The update runs in its own task, kept in ``_tasks`` until it is done, and is awaited
@@ -365,15 +368,32 @@ class RunService:
         a second cancellation must not stop the update half-way. :meth:`aclose` and
         :meth:`wait` wait for the task like for a run's task.
         """
-        task = asyncio.create_task(self._mark_interrupted(run_id), name=f"interrupt-run-{run_id}")
+        run_id = run.id
+        task = asyncio.create_task(
+            self._mark_interrupted(run_id, run.created_at), name=f"interrupt-run-{run_id}"
+        )
         self._tasks[run_id] = task
         task.add_done_callback(lambda _: self._tasks.pop(run_id, None))
         await asyncio.shield(task)
 
-    async def _mark_interrupted(self, run_id: int) -> None:
-        """Mark an unfinished run ``interrupted``; never raises."""
+    async def _mark_interrupted(self, run_id: int, created_at: datetime) -> None:
+        """Mark an unfinished run ``interrupted``; never raises.
+
+        ``created_at`` must match too: should the insert have been rolled back after all,
+        SQLite may have given its id to another run, which must not be touched.
+        """
         try:
-            await self._update_active([run_id], status=RunStatus.INTERRUPTED, finished_at=utcnow())
+            async with self._sessionmaker() as session:
+                await session.execute(
+                    update(Run)
+                    .where(
+                        Run.id == run_id,
+                        Run.created_at == created_at,
+                        Run.status.in_(UNFINISHED_STATUSES),
+                    )
+                    .values(status=RunStatus.INTERRUPTED, finished_at=utcnow())
+                )
+                await session.commit()
         except Exception:
             logger.exception(
                 "Cannot mark run %d interrupted; it stays unfinished until the app restarts",

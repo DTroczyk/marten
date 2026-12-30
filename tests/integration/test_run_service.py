@@ -6,7 +6,7 @@ import logging
 import os
 import re
 from collections import defaultdict
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +17,7 @@ import pytest
 import yaml
 from pydantic import SecretStr
 from sqlalchemy import select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from marten import main
@@ -863,6 +864,86 @@ async def test_start_cancelled_again_while_interrupting_the_run_still_interrupts
     assert gated.order == []
 
 
+CommitWrapper = Callable[[AsyncSession, Callable[[], Awaitable[None]]], Awaitable[None]]
+
+
+class WrappedFirstCommit:
+    """A sessionmaker whose first session (the run's insert) commits through ``wrapper``,
+    which gets the session and its real ``commit``."""
+
+    def __init__(self, inner: async_sessionmaker[AsyncSession], wrapper: CommitWrapper) -> None:
+        self.inner = inner
+        self.wrapper = wrapper
+        self.calls = 0
+
+    @asynccontextmanager
+    async def __call__(self) -> AsyncIterator[AsyncSession]:
+        self.calls += 1
+        async with self.inner() as session:
+            if self.calls > 1:
+                yield session
+                return
+            commit = session.commit
+
+            async def wrapped() -> None:
+                await self.wrapper(session, commit)
+
+            with patch.object(session, "commit", wrapped):
+                yield session
+
+
+async def test_start_cancelled_during_a_commit_that_completes_interrupts_the_run(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("solo", "true\n")
+    await harness.registry.reload()
+    committed = asyncio.Event()
+
+    async def commit_then_hang(
+        session: AsyncSession, commit: Callable[[], Awaitable[None]]
+    ) -> None:
+        await commit()
+        committed.set()
+        await asyncio.Event().wait()
+
+    sessions = WrappedFirstCommit(harness.sessionmaker, commit_then_hang)
+    with patch.object(harness.service, "_sessionmaker", sessions):
+        request = asyncio.create_task(harness.service.start_run("solo", RunTrigger.MANUAL, {}))
+        await asyncio.wait_for(committed.wait(), 5)
+        # The commit is done, but the request is cancelled before its await returns.
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+
+    run = await newest_run(harness)
+    assert run.status is RunStatus.INTERRUPTED
+    assert run.finished_at is not None
+    assert gated.order == []
+
+
+async def test_failed_commit_starts_no_interrupt_for_its_id(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("solo", "true\n")
+    await harness.registry.reload()
+
+    async def flush_then_fail(session: AsyncSession, commit: Callable[[], Awaitable[None]]) -> None:
+        await session.flush()
+        raise OperationalError("COMMIT", {}, Exception("database is locked"))
+
+    sessions = WrappedFirstCommit(harness.sessionmaker, flush_then_fail)
+    with (
+        patch.object(harness.service, "_sessionmaker", sessions),
+        pytest.raises(OperationalError, match="database is locked"),
+    ):
+        await harness.service.start_run("solo", RunTrigger.MANUAL, {})
+
+    # The insert was flushed, so the run had an id, but only its own session was opened.
+    assert sessions.calls == 1
+    assert harness.service._tasks == {}
+    assert await harness.count_runs() == 0
+
+
 async def test_different_scripts_run_in_parallel(harness: Harness, gated: GatedExecutor) -> None:
     harness.add_script("one", "true\n")
     harness.add_script("two", "true\n", concurrency="queue")
@@ -916,6 +997,7 @@ async def test_shutdown_waits_for_runs_that_are_deleting_old_runs(
     await harness.registry.reload()
     run_id = await harness.service.start_run("tidy", RunTrigger.MANUAL, {})
     await asyncio.wait_for(deleting.wait(), 10)
+    assert harness.service.live_log(run_id) is None
 
     closing = asyncio.create_task(harness.service.aclose())
     await asyncio.sleep(0.1)
@@ -1180,6 +1262,7 @@ async def test_live_log_follows_an_active_run_without_gaps_or_repeats(
     gated.release[run_id].set()
     rest = [item async for item in stream]
     assert rest == [StreamEnd.CLOSED]
+    assert harness.service.live_log(run_id) is None
     assert live.broker.subscriber_count == 0
     assert log_lines(harness, "live", run_id) == [first]
 
