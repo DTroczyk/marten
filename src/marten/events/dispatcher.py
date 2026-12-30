@@ -177,8 +177,10 @@ class EventDispatcher:
 
         Safe to call from any thread once :meth:`start` has run: the event is masked in the
         caller, and from a thread other than the loop's it is handed to the loop with
-        ``call_soon_threadsafe``, so the buffers are only touched on the loop thread. An
-        event emitted from another thread after the loop has closed is dropped. Before
+        ``call_soon_threadsafe``, so the buffers are only touched on the loop thread. Such
+        events wait in the loop's ready queue, and the buffer limits apply to them only once
+        they reach the loop. An event emitted from another thread after the loop has closed
+        is dropped. Before
         :meth:`start` the event is buffered directly; call it from one thread only then.
         """
         if not self._channels or self._closed:
@@ -193,9 +195,11 @@ class EventDispatcher:
             loop.call_soon_threadsafe(self._buffer, event, size)
 
     def _buffer(self, event: Event, size: int) -> None:
-        """Append ``event`` of ``size`` to every sink's buffer unless the dispatcher is closed."""
-        if self._closed:
-            return
+        """Append ``event`` of ``size`` to every sink's buffer.
+
+        Not checked against ``_closed``: an event handed over just before :meth:`aclose`
+        runs before the delivery tasks wake up for their final delivery, so it is flushed.
+        """
         for channel in self._channels:
             channel.append(event, size, self._buffer_size, self._buffer_bytes)
 

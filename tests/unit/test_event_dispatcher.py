@@ -418,6 +418,28 @@ async def test_emits_from_a_worker_thread_are_buffered_on_the_loop_thread_in_ord
     assert ips(sink.events) == [f"10.0.0.{number}" for number in range(51)]
 
 
+async def test_emit_from_a_thread_right_before_close_is_flushed() -> None:
+    sink = FakeSink()
+    dispatcher = EventDispatcher([sink], interval=60)
+    dispatcher.start()
+    await asyncio.sleep(0)
+    thread = threading.Thread(target=dispatcher.emit, args=(event(1),))
+    thread.start()
+    thread.join()  # blocks the loop, so the handed-over event is still waiting to be buffered
+    async with asyncio.timeout(1):
+        await dispatcher.aclose()
+    assert ips(sink.events) == ["10.0.0.1"]
+
+
+async def test_emits_from_a_worker_thread_are_masked() -> None:
+    sink = FakeSink()
+    dispatcher = EventDispatcher([sink], Masker(["10.0.0.1"]), **FAST)
+    dispatcher.start()
+    await asyncio.to_thread(dispatcher.emit, event(1))
+    await dispatcher.aclose()
+    assert ips(sink.events) == ["***"]
+
+
 async def test_emits_on_the_loop_thread_are_buffered_at_once() -> None:
     dispatcher = EventDispatcher([FakeSink()], **FAST)
     dispatcher.start()
@@ -432,6 +454,7 @@ def test_emit_from_another_thread_after_the_loop_closed_is_dropped_without_raisi
     async def start() -> None:
         dispatcher.start()
 
+    # asyncio.run cancels the delivery tasks and closes the loop; aclose() is never called.
     asyncio.run(start())
     errors: list[Exception] = []
 
