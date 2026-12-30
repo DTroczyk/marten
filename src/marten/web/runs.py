@@ -22,9 +22,11 @@ from marten.db.engine import DbSession
 from marten.db.models import Run, RunStatus, RunTrigger
 from marten.db.queries import DEFAULT_RECENT_RUNS, recent_runs, run_script_ids
 from marten.logs.live import KEEPALIVE, LogItem, follow_log
+from marten.logs.outputs import MAX_LISTED_FILES, OutputListing, list_output_files
 from marten.logs.paths import log_path
 from marten.logs.writer import load_log
 from marten.manifest import ManifestRegistry
+from marten.manifest.model import LOCAL_TARGET
 from marten.runner.errors import RunStartError
 from marten.runner.output import StreamEnd
 from marten.runner.params import (
@@ -141,7 +143,7 @@ async def _load_run(request: Request, run_id: int) -> Run | None:
         return await session.get(Run, run_id)
 
 
-async def _find_run(request: Request, run_id: str) -> Run | None:
+async def find_run(request: Request, run_id: str) -> Run | None:
     """The run whose id is the URL text ``run_id``; ``None`` also for text that is no id."""
     parsed = parse_database_id(run_id)
     return await _load_run(request, parsed) if parsed is not None else None
@@ -161,6 +163,7 @@ async def _run_page(
     Instead of the "run again" button the page explains why a script that is gone or has an
     invalid manifest cannot run. Parameter values are shown only when the script's current
     secrets can be masked in them.
+    Local runs list their output files.
     """
     runs = _run_service(request)
     live = runs.live_log(run.id) is not None
@@ -177,6 +180,7 @@ async def _run_page(
     if run.params:
         masker = await runs.display_masker(run.script_id)
         params = shown_params(run.params, masker) if masker is not None else None
+    outputs = await _output_listing(request, run)
     entry = _registry(request).get(run.script_id)
     context = {
         "run": run,
@@ -186,6 +190,8 @@ async def _run_page(
         "script_name": entry.manifest.name if entry and entry.manifest else run.script_id,
         "section": "runs",
         "params": params,
+        "outputs": outputs,
+        "max_listed_files": MAX_LISTED_FILES,
         "can_rerun": entry is not None and entry.valid,
         "script_known": entry is not None,
         "param_errors": list(param_errors),
@@ -196,11 +202,19 @@ async def _run_page(
     return render(request, "run.html", context, status_code=status_code)
 
 
+async def _output_listing(request: Request, run: Run) -> OutputListing | None:
+    """The output files of a local run that was not skipped; ``None`` for other runs."""
+    if run.target != LOCAL_TARGET or run.status is RunStatus.SKIPPED:
+        return None
+    settings: Settings = request.app.state.settings
+    return await asyncio.to_thread(list_output_files, settings.data_dir, run.script_id, run.id)
+
+
 @router.get("/runs/{run_id}", name="run_detail")
 async def run_detail(request: Request, run_id: str) -> Response:
     """Status, trigger, target, parameters, timings and exit code of a run, with its log
     (live while active) and a button to run it again."""
-    run = await _find_run(request, run_id)
+    run = await find_run(request, run_id)
     if run is None:
         return render(request, "not_found.html", status_code=404)
     return await _run_page(request, run)
@@ -214,7 +228,7 @@ async def rerun(request: Request, run_id: str) -> Response:
     request. When the script is gone or its manifest is invalid (409), the values no longer
     fit (422) or the run cannot start (409), the run page explains why and nothing starts.
     """
-    run = await _find_run(request, run_id)
+    run = await find_run(request, run_id)
     if run is None:
         return render(request, "not_found.html", status_code=404)
     entry = _registry(request).get(run.script_id)
@@ -240,7 +254,7 @@ async def run_log_stream(request: Request, run_id: str) -> Response:
     receives the whole log again. The same happens when the server starts shutting down,
     so that open streams do not hold up the shutdown.
     """
-    run = await _find_run(request, run_id)
+    run = await find_run(request, run_id)
     if run is None:
         raise HTTPException(status_code=404)
     settings: Settings = request.app.state.settings

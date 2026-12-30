@@ -26,6 +26,11 @@ _DURATION_UNITS = (
     ("duration-minute", 60_000),
     ("duration-second", 1_000),
 )
+_SIZE_UNITS = (
+    ("digital-kilobyte", 1_000),
+    ("digital-megabyte", 1_000_000),
+    ("digital-gigabyte", 1_000_000_000),
+)
 _LIST_STYLES: dict[DurationLength, Literal["unit", "unit-narrow"]] = {
     "short": "unit-narrow",
     "long": "unit",
@@ -77,6 +82,25 @@ def format_clock(value: datetime, locale: Locale, timezone: tzinfo) -> str:
 def format_number(value: int | float | Decimal, locale: Locale) -> str:
     """A number with the locale's separators, e.g. ``1,234.5`` or ``1 234,5``."""
     return numbers.format_decimal(value, locale=locale)
+
+
+def format_size(size: int, locale: Locale) -> str:
+    """A file size in decimal units, e.g. ``512 byte``, ``1.5 kB``, ``12 MB`` (Polish: ``1,5 kB``).
+
+    Below 1 kB the exact number of bytes; above, one decimal place below 10 units and none
+    from 10 on. Raises ``ValueError`` for a negative size.
+    """
+    if size < 0:
+        msg = f"negative size {size}"
+        raise ValueError(msg)
+    if size < 1_000:
+        return units.format_unit(size, "digital-byte", "short", locale=locale)
+    for unit, scale in _SIZE_UNITS:
+        value = size / scale
+        if value < 1_000 or unit == _SIZE_UNITS[-1][0]:
+            break
+    pattern = "#,##0.#" if value < 10 else "#,##0"
+    return units.format_unit(value, unit, "short", format=pattern, locale=locale)
 
 
 def format_duration(milliseconds: int, locale: Locale, length: DurationLength = "short") -> str:
@@ -132,6 +156,11 @@ def _number_filter(context: jinja2.runtime.Context, value: int | float | Decimal
 
 
 @jinja2.pass_context
+def _size_filter(context: jinja2.runtime.Context, size: int) -> str:
+    return format_size(size, context_localization(context).locale)
+
+
+@jinja2.pass_context
 def _duration_filter(
     context: jinja2.runtime.Context, milliseconds: int, length: DurationLength = "short"
 ) -> str:
@@ -139,11 +168,12 @@ def _duration_filter(
 
 
 def install_formatting(env: jinja2.Environment) -> None:
-    """Register the ``timestamp``, ``datetime``, ``date``, ``time``, ``number`` and
-    ``duration`` filters."""
+    """Register the ``timestamp``, ``datetime``, ``date``, ``time``, ``number``, ``duration``
+    and ``filesize`` filters."""
     env.filters["timestamp"] = _timestamp_filter
     env.filters["datetime"] = _datetime_filter
     env.filters["date"] = _date_filter
     env.filters["time"] = _time_filter
     env.filters["number"] = _number_filter
     env.filters["duration"] = _duration_filter
+    env.filters["filesize"] = _size_filter

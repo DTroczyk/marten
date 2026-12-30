@@ -16,6 +16,7 @@ from marten.web.formatting import (
     format_datetime,
     format_duration,
     format_number,
+    format_size,
     format_time,
     format_timestamp,
 )
@@ -166,3 +167,27 @@ def test_template_filters_use_the_request_localization(language: str, expected: 
     )
     rendered = template.render(request=request, at=LATE_EVENING_UTC, n=1234.5, ms=133_000)
     assert rendered == expected
+
+
+@pytest.mark.parametrize(
+    ("size", "locale", "expected"),
+    [
+        (0, EN, "0 byte"),
+        (999, EN, "999 byte"),
+        (1_000, EN, "1 kB"),
+        (1_500, EN, "1.5 kB"),
+        (1_500, PL, "1,5 kB"),
+        (12_345, EN, "12 kB"),
+        (999_400, EN, "999 kB"),
+        (2_500_000, EN, "2.5 MB"),
+        (3_000_000_000, EN, "3 GB"),
+        (5_000_000_000_000, EN, "5,000 GB"),
+    ],
+)
+def test_file_sizes(size: int, locale: Locale, expected: str) -> None:
+    assert format_size(size, locale) == expected
+
+
+def test_negative_size_is_rejected() -> None:
+    with pytest.raises(ValueError, match="negative size"):
+        format_size(-1, EN)

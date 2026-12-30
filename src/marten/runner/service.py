@@ -37,7 +37,8 @@ from marten.events.model import (
     run_timed_out,
 )
 from marten.logs.live import LiveLog
-from marten.logs.paths import log_path, run_folder
+from marten.logs.outputs import output_folder
+from marten.logs.paths import log_path
 from marten.logs.retention import apply_retention
 from marten.logs.writer import RunLogWriter
 from marten.manifest import ManifestRegistry, ScriptEntry, ScriptManifest
@@ -539,8 +540,7 @@ class RunService:
         """Create the run's output folder and describe what to execute."""
         output_dir: Path | None = None
         if active.target == LOCAL_TARGET:
-            folder = run_folder(self._settings.data_dir, active.script_id, active.run_id)
-            output_dir = folder / "output"
+            output_dir = output_folder(self._settings.data_dir, active.script_id, active.run_id)
             await asyncio.to_thread(output_dir.mkdir, parents=True, exist_ok=True)
         context = RunContext(
             run_id=active.run_id,

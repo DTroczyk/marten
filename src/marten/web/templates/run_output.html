@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{#- Preview of one output file; context: run, path, text (masked, or none), no_preview (a reason, or none),
+    hidden (secrets could not be read), script_name. -#}
+{% block title %}{{ path }} · {{ _("Run #%(id)s", id=run.id) }} · Marten{% endblock %}
+{% block content %}
+{% set download_url = url_path('run_output_download', run_id=run.id) ~ "?" ~ ({"path": path} | urlencode) %}
+<article>
+  <hgroup>
+    <h1><code>{{ path }}</code></h1>
+    <p>
+      <a href="{{ url_path('run_detail', run_id=run.id) }}">{{ _("Run #%(id)s", id=run.id) }}</a>
+      · {{ script_name }}
+    </p>
+  </hgroup>
+  <div class="output-toolbar">
+    {% if text is not none %}
+    {#- Shown by copy.js; without JavaScript the text can still be selected and copied. #}
+    <button type="button" class="secondary" data-copy-target="output-text" hidden>{{ _("Copy") }}</button>
+    <span class="copy-status" role="status" data-copied="{{ _('Copied.') }}" data-failed="{{ _('Copying failed. Select the text and copy it.') }}"></span>
+    {% endif %}
+    <a href="{{ download_url }}" download>{{ _("Download") }}</a>
+  </div>
+  {% if text is not none %}
+  <pre class="output-preview" id="output-text" tabindex="0">{{ text }}</pre>
+  <script src="{{ url_path('static', path='js/copy.js') }}" defer></script>
+  {% elif hidden %}
+  <p>{{ _("The content is hidden because the script's secrets cannot be read to mask them. Download the file to see it.") }}</p>
+  {% elif no_preview == "too_large" %}
+  <p>{{ _("This file is too large to preview. Download it to see it.") }}</p>
+  {% else %}
+  <p>{{ _("This file cannot be previewed as text. Download it to see it.") }}</p>
+  {% endif %}
+</article>
+{% endblock %}
