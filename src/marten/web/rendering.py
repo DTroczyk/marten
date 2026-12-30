@@ -8,6 +8,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
+from marten import __version__
 from marten.auth.sessions import SessionData, SessionManager
 from marten.web.cron_text import install_cron_text
 from marten.web.formatting import install_formatting
@@ -27,9 +28,9 @@ def _url_path(context: jinja2.runtime.Context, name: str, /, **path_params: Any)
 def create_templates() -> Jinja2Templates:
     """Build the template renderer.
 
-    Templates get ``url_path()`` for every app URL, gettext for UI text and filters that
-    format dates, times, durations and numbers and describe cron expressions in the
-    request's language.
+    Templates get ``url_path()`` for every app URL, ``marten_version`` (the running
+    version), gettext for UI text and filters that format dates, times, durations and
+    numbers and describe cron expressions in the request's language.
     """
     env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(TEMPLATES_DIR),
@@ -37,6 +38,7 @@ def create_templates() -> Jinja2Templates:
         undefined=jinja2.StrictUndefined,
     )
     env.globals["url_path"] = _url_path
+    env.globals["marten_version"] = __version__
     install_translations(env)
     install_formatting(env)
     install_cron_text(env)

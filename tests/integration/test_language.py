@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from marten import __version__
 from marten.config import ConfigurationError
 from marten.web.i18n import LANGUAGE_COOKIE
 from marten.web.security import PUBLIC_FORM_MAX_BODY_BYTES
@@ -260,3 +261,21 @@ async def test_switcher_rejects_a_token_from_another_browser(
             "/language", data={"csrf_token": foreign_token, "language": "pl"}
         )
     assert response.status_code == 403
+
+
+# --- version in the footer -------------------------------------------------------------
+
+
+async def test_signed_in_pages_show_the_version(lang_env: pytest.MonkeyPatch) -> None:
+    async with running(new_app()) as client:
+        await sign_in(client)
+        response = await client.get("/runs")
+    assert f'<p class="app-version">Marten {__version__}</p>' in response.text
+
+
+async def test_login_page_hides_the_version(lang_env: pytest.MonkeyPatch) -> None:
+    async with running(new_app()) as client:
+        response = await client.get("/login")
+    assert response.status_code == 200
+    assert "app-version" not in response.text
+    assert __version__ not in response.text

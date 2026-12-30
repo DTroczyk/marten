@@ -4,6 +4,10 @@ All notable changes to Marten are documented in this file. The format is based o
 
 ## [Unreleased]
 
+### Added
+
+- The page footer shows the running version ("Marten 0.1.2") to signed-in users, so you can tell which image the server runs; the login page does not show it ([#148](https://github.com/DTroczyk/marten/issues/148)).
+
 ## [0.1.2] - 2026-12-23
 
 Security fixes, more fixes from the review of 0.1.0 and a polished UI. Upgrading is recommended.

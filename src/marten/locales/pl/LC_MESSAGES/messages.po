@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-23 16:57+0000\n"
+"POT-Creation-Date: 2026-12-30 10:42+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -54,6 +54,10 @@ msgstr[2] "co %(num)s minut"
 #, python-format
 msgid "every hour at minute %(minute)s"
 msgstr "co godzinę w minucie %(minute)s"
+
+#: src/marten/web/run_log.py src/marten/web/templates/run.html
+msgid "Error output:"
+msgstr "Wyjście błędów:"
 
 #: src/marten/web/templates/_labels.html
 msgid "Queued"
@@ -416,6 +420,11 @@ msgstr "Wyloguj"
 msgid "Language"
 msgstr "Język"
 
+#: src/marten/web/templates/base.html
+#, python-format
+msgid "Marten %(version)s"
+msgstr "Marten %(version)s"
+
 #: src/marten/web/templates/login.html
 msgid "Sign in"
 msgstr "Zaloguj"
@@ -513,10 +522,6 @@ msgstr "Nie można powtórzyć tego uruchomienia, bo skrypt już nie istnieje."
 #: src/marten/web/templates/run.html
 msgid "Log"
 msgstr "Log"
-
-#: src/marten/web/templates/run.html
-msgid "Error output:"
-msgstr "Wyjście błędów:"
 
 #: src/marten/web/templates/run.html
 msgid "This run is still in progress. Reload the page to see its latest output."
