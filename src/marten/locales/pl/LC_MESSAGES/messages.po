@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version:  Marten\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-30 11:46+0000\n"
+"POT-Creation-Date: 2026-12-30 17:18+0000\n"
 "PO-Revision-Date: 2026-12-11 13:45+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pl\n"
@@ -86,6 +86,10 @@ msgstr "Pominięte"
 #: src/marten/web/templates/_labels.html
 msgid "Interrupted"
 msgstr "Przerwane"
+
+#: src/marten/web/templates/_labels.html
+msgid "Stopped"
+msgstr "Zatrzymane"
 
 #: src/marten/web/templates/_labels.html
 msgid "Manual"

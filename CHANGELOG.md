@@ -4,6 +4,10 @@ All notable changes to Marten are documented in this file. The format is based o
 
 ## [Unreleased]
 
+### Added
+
+- Runs can now be stopped, and queued runs taken out of the queue (core only; the "Stop" button follows): the process group is ended as on timeout, the run log says `marten: stopped from the panel`, and the run gets the new final status `stopped` and the new event `RunStopped` (Warning), not `RunFailed` or `RunTimedOut`. A database migration adds the status; downgrading turns stopped runs into `interrupted` ([#127](https://github.com/DTroczyk/marten/issues/127)).
+
 ### Changed
 
 - The recipes example now fetches the recipes behind its links, one after another: it reads the page's schema.org recipe data first and asks Ollama (URL from the `OLLAMA_URL` secret, model chosen in the new `model` parameter) only for pages without it. It writes them to `recipes.md` (instead of `links.md`) in a plain interim layout; the final format is still to be decided. A link that fails leaves a short note and the others continue; the run fails only when no recipe was produced ([#137](https://github.com/DTroczyk/marten/issues/137)).

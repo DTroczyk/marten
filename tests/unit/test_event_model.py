@@ -59,6 +59,13 @@ COMMON = {"Application": "Marten", "Script": "backup", "RunId": 7, "Trigger": "c
             {"DurationMs": 60000},
         ),
         (
+            model.run_stopped(**RUN, duration_ms=1500),
+            EventType.RUN_STOPPED,
+            EventLevel.WARNING,
+            "Run {RunId} of {Script} stopped after {DurationMs} ms",
+            {"DurationMs": 1500},
+        ),
+        (
             model.run_skipped(**RUN),
             EventType.RUN_SKIPPED,
             EventLevel.WARNING,

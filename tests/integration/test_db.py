@@ -129,6 +129,69 @@ def test_batch_migrations_keep_references_to_rebuilt_tables(tmp_path: Path) -> N
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+FIRST_REVISION = "19bfa42868e9"
+"""The revision before the ``stopped`` run status (ADR 0011)."""
+
+
+def insert_run(connection: sqlite3.Connection, status: str) -> int | None:
+    cursor = connection.execute(
+        "INSERT INTO runs (script_id, trigger, target, status, params, created_at) "
+        "VALUES ('recipes', 'manual', 'local', ?, '{}', '2026-07-01')",
+        (status,),
+    )
+    return cursor.lastrowid
+
+
+def assert_runs_table_intact(data_dir: Path) -> None:
+    """The rebuilt runs table keeps its other constraint, its index and the reference to it."""
+    with closing(sqlite3.connect(data_dir / "app.db")) as connection:
+        sql = connection.execute("SELECT sql FROM sqlite_master WHERE name = 'runs'").fetchone()
+        assert "AUTOINCREMENT" in sql[0]
+        assert "CONSTRAINT ck_runs_run_trigger CHECK" in sql[0]
+        indexes = connection.execute("PRAGMA index_list('runs')").fetchall()
+        assert "ix_runs_script_id" in {row[1] for row in indexes}
+        references = connection.execute("PRAGMA foreign_key_list('scheduled_runs')").fetchall()
+        assert [(row[2], row[3], row[4], row[6]) for row in references] == [
+            ("runs", "run_id", "id", "SET NULL")
+        ]
+        assert connection.execute("SELECT run_id FROM scheduled_runs").fetchall() == [(1,)]
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_stopped_status_migration_upgrades_and_downgrades(tmp_path: Path) -> None:
+    config = alembic_config(database_url(tmp_path))
+    command.upgrade(config, FIRST_REVISION)
+    with closing(sqlite3.connect(tmp_path / "app.db")) as connection, connection:
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+            insert_run(connection, "stopped")
+        assert insert_run(connection, "succeeded") == 1
+        assert insert_run(connection, "failed") == 2
+        connection.execute(
+            "INSERT INTO scheduled_runs (script_id, run_at, params, status, run_id, created_at) "
+            "VALUES ('recipes', '2026-07-01', '{}', 'started', 1, '2026-07-01')"
+        )
+        # The newest run is deleted: its id must not come back after the table is rebuilt.
+        connection.execute("DELETE FROM runs WHERE id = 2")
+
+    command.upgrade(config, "head")
+    assert_runs_table_intact(tmp_path)
+    with closing(sqlite3.connect(tmp_path / "app.db")) as connection, connection:
+        assert insert_run(connection, "stopped") == 3
+        connection.execute("DELETE FROM runs WHERE id = 3")
+        assert insert_run(connection, "stopped") == 4
+
+    command.downgrade(config, FIRST_REVISION)
+    assert_runs_table_intact(tmp_path)
+    with closing(sqlite3.connect(tmp_path / "app.db")) as connection, connection:
+        rows = connection.execute("SELECT id, status FROM runs ORDER BY id").fetchall()
+        assert rows == [(1, "succeeded"), (4, "interrupted")]
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+            insert_run(connection, "stopped")
+        assert insert_run(connection, "failed") == 5
+        sql = connection.execute("SELECT sql FROM sqlite_master WHERE name = 'runs'").fetchone()
+        assert "AUTOINCREMENT" in sql[0]
+
+
 def test_alembic_command_takes_the_database_from_settings(
     env: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

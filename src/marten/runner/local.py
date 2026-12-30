@@ -1,8 +1,8 @@
 """The local executor: runs a script as a child process of the app (spec §3).
 
 The process starts from an argument list (never through a shell) in its own session, so
-it leads a new process group. Ending a run (timeout, shutdown, or simply the script
-exiting) always ends the whole group, so background processes that stay in the group
+it leads a new process group. Ending a run (timeout, stop request, shutdown, or simply the
+script exiting) always ends the whole group, so background processes that stay in the group
 cannot outlive the run. A process that leaves the group (``setsid``, daemonizing) can.
 """
 
@@ -13,16 +13,21 @@ import os
 import signal
 from asyncio.subprocess import Process
 from functools import partial
-from typing import Any
 
 from marten.manifest.model import resolve_local_command
 from marten.runner.errors import RunStartError
-from marten.runner.executor import ExecutionRequest, ExecutionResult, LineCallback
+from marten.runner.executor import (
+    Ending,
+    ExecutionRequest,
+    ExecutionResult,
+    LineCallback,
+    wait_for_exit,
+)
 from marten.runner.interpreters import interpreter_argv
 from marten.runner.lines import MAX_LINE_BYTES, read_lines
 
 KILL_GRACE = 10.0
-"""Seconds between SIGTERM and SIGKILL when a run times out (spec §3)."""
+"""Seconds between SIGTERM and SIGKILL when a run times out or is stopped (spec §3)."""
 
 CANCEL_GRACE = 3.0
 """Seconds between SIGTERM and SIGKILL when the app shuts down during a run."""
@@ -103,8 +108,8 @@ class _OutputPipes:
 class LocalExecutor:
     """Runs local ``.py`` and ``.sh`` scripts in the script folder.
 
-    ``kill_grace`` is the wait between SIGTERM and SIGKILL on timeout, ``cancel_grace`` the
-    same on shutdown; tests shorten them.
+    ``kill_grace`` is the wait between SIGTERM and SIGKILL on timeout or a stop request,
+    ``cancel_grace`` the same on shutdown; tests shorten them.
     """
 
     def __init__(
@@ -135,7 +140,7 @@ class LocalExecutor:
         pipes = _OutputPipes()
         try:
             process = await self._spawn(argv, request, pipes)
-            return await self._follow(process, pipes, request.timeout, on_line)
+            return await self._follow(process, pipes, request, on_line)
         finally:
             pipes.close()
 
@@ -160,9 +165,14 @@ class LocalExecutor:
             pipes.close_write_ends()
 
     async def _follow(
-        self, process: Process, pipes: _OutputPipes, seconds: float, on_line: LineCallback
+        self,
+        process: Process,
+        pipes: _OutputPipes,
+        request: ExecutionRequest,
+        on_line: LineCallback,
     ) -> ExecutionResult:
-        """Stream the output, enforce the timeout and return how the process ended."""
+        """Stream the output, enforce the timeout, act on a stop request and return how the
+        process ended."""
         try:
             stdout, stderr = await pipes.connect()
             limit = self._max_line_bytes
@@ -171,7 +181,7 @@ class LocalExecutor:
                 read_lines(stderr, "stderr", on_line, max_line_bytes=limit),
             )
             try:
-                timed_out = await self._wait(process, readers, seconds)
+                ending = await self._wait(process, readers, request)
                 await self._drain(readers)
             except BaseException:
                 readers.cancel()
@@ -182,31 +192,31 @@ class LocalExecutor:
             # Cancelled (shutdown) or an output callback failed: never leave the group behind.
             await self._terminate(process, self._cancel_grace)
             raise
-        return ExecutionResult(exit_code=await process.wait(), timed_out=timed_out)
+        return ExecutionResult(
+            exit_code=await process.wait(),
+            timed_out=ending is Ending.TIMED_OUT,
+            stopped=ending is Ending.STOPPED,
+        )
 
-    async def _wait(self, process: Process, readers: _Readers, seconds: float) -> bool:
-        """Wait for the process to exit; return whether it had to be terminated.
+    async def _wait(self, process: Process, readers: _Readers, request: ExecutionRequest) -> Ending:
+        """Wait for the process to exit, terminating it on timeout or a stop request.
 
-        A failing output reader raises its error at once instead of after the exit: the
-        script would otherwise block on a full pipe until the timeout.
+        A failing output reader raises its error at once (see :func:`wait_for_exit`).
         """
         exited = asyncio.create_task(process.wait())
-        watched: set[asyncio.Future[Any]] = {exited, readers}
         try:
-            async with asyncio.timeout(seconds):
-                while not exited.done():
-                    done, _ = await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
-                    if readers in done:
-                        readers.result()  # raises the error of a failed reader
-                        watched.discard(readers)
-        except TimeoutError:
-            await self._terminate(process, self._kill_grace)
-            return True
+            ending = await wait_for_exit(exited, readers, request.timeout, request.stop)
         finally:
             exited.cancel()
-        # Background processes the script left behind end with its run.
-        _signal_group(process.pid, signal.SIGKILL)
-        return False
+        if ending is Ending.STOPPED and process.returncode is not None:
+            # The script ended on its own before the stop reached it: keep its result.
+            ending = Ending.EXITED
+        if ending is Ending.EXITED:
+            # Background processes the script left behind end with its run.
+            _signal_group(process.pid, signal.SIGKILL)
+        else:
+            await self._terminate(process, self._kill_grace)
+        return ending
 
     async def _terminate(self, process: Process, grace: float) -> None:
         """SIGTERM the process group, then SIGKILL whatever is left after ``grace`` seconds."""
