@@ -699,6 +699,76 @@ async def test_queued_runs_start_in_request_order(harness: Harness, gated: Gated
     assert gated.order == run_ids
 
 
+async def test_failed_insert_of_a_queued_run_keeps_the_next_one_waiting(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("line", "true\n", concurrency="queue")
+    await harness.registry.reload()
+    first = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    await gated.wait_started(first)
+    record = harness.service._record
+    entered = asyncio.Event()
+    fail = asyncio.Event()
+
+    async def failing_once(*args: Any, **kwargs: Any) -> Run:
+        if not entered.is_set():
+            entered.set()
+            await fail.wait()
+            raise OSError("database is locked")
+        return await record(*args, **kwargs)
+
+    with patch.object(harness.service, "_record", failing_once):
+        second = asyncio.create_task(harness.service.start_run("line", RunTrigger.MANUAL, {}))
+        await asyncio.wait_for(entered.wait(), 5)
+        # What the third run waits for: the end of the second one, reserved before its insert.
+        second_ended = harness.service._last_run_ended["line"]
+        third = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+        fail.set()
+        with pytest.raises(OSError, match="database is locked"):
+            await second
+
+    # The third run waits for the first one, not for the second one that was never recorded.
+    assert not second_ended.done()
+    await asyncio.sleep(0.1)
+    assert not second_ended.done()
+    assert gated.order == [first]
+    assert (await harness.row(third)).status is RunStatus.QUEUED
+    assert (await finish(harness, gated, first)).status is RunStatus.SUCCEEDED
+    await gated.wait_started(third)
+    assert (await finish(harness, gated, third)).status is RunStatus.SUCCEEDED
+    assert gated.order == [first, third]
+
+
+async def test_failed_insert_of_a_queued_run_after_the_running_one_ended(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("line", "true\n", concurrency="queue")
+    await harness.registry.reload()
+    first = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    await gated.wait_started(first)
+    entered = asyncio.Event()
+    fail = asyncio.Event()
+
+    async def failing(*args: Any, **kwargs: Any) -> Run:
+        entered.set()
+        await fail.wait()
+        raise OSError("database is locked")
+
+    with patch.object(harness.service, "_record", failing):
+        second = asyncio.create_task(harness.service.start_run("line", RunTrigger.MANUAL, {}))
+        await asyncio.wait_for(entered.wait(), 5)
+        await finish(harness, gated, first)
+        fail.set()
+        with pytest.raises(OSError, match="database is locked"):
+            await second
+
+    # Nothing is left waiting: the script is idle and a new run starts at once.
+    third = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    assert (await harness.row(third)).status is RunStatus.RUNNING
+    await gated.wait_started(third)
+    assert (await finish(harness, gated, third)).status is RunStatus.SUCCEEDED
+
+
 async def test_different_scripts_run_in_parallel(harness: Harness, gated: GatedExecutor) -> None:
     harness.add_script("one", "true\n")
     harness.add_script("two", "true\n", concurrency="queue")
