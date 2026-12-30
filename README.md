@@ -19,7 +19,7 @@
 
 ## Installation
 
-Marten runs as one container, installed with Docker Compose. You need a Linux server with Docker Engine and the Compose plugin. Read [Security](#security) first: the panel runs arbitrary code and belongs on a trusted network only.
+Marten runs as one container, installed with Docker Compose. You need a Linux server on x86-64 (`linux/amd64`) with Docker Engine and the Compose plugin. The image is built for `linux/amd64` only: on an ARM server (arm64, e.g. a Raspberry Pi) `docker pull` fails with "no matching manifest". Multi-arch images are planned ([#36](https://github.com/DTroczyk/marten/issues/36)). Read [Security](#security) first: the panel runs arbitrary code and belongs on a trusted network only.
 
 ### 1. Get the image
 
@@ -131,7 +131,7 @@ When the container stops (`docker compose stop`, `down`, `up -d` with a new imag
 
 ## Images
 
-Images are published to the GitHub Container Registry for every version tag ([ADR 0009](docs/adr/0009-image-distribution.md)), starting with `0.1.0`; pre-releases (`beta`) start with 0.2.0.
+Images are published to the GitHub Container Registry for every version tag ([ADR 0009](docs/adr/0009-image-distribution.md)), starting with `0.1.0`; pre-releases (`beta`) start with 0.2.0. Every image is for `linux/amd64` only ([#36](https://github.com/DTroczyk/marten/issues/36) plans multi-arch images).
 
 | Tag | Contents |
 | --- | --- |

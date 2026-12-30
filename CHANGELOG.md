@@ -12,6 +12,10 @@ All notable changes to Marten are documented in this file. The format is based o
 
 - The page footer shows the running version ("Marten 0.1.2") to signed-in users, so you can tell which image the server runs; the login page does not show it ([#148](https://github.com/DTroczyk/marten/issues/148)).
 
+### Changed
+
+- The README says that the image is built for `linux/amd64` only; on an arm64 server `docker pull` fails with "no matching manifest". Multi-arch images are planned in [#36](https://github.com/DTroczyk/marten/issues/36) ([#116](https://github.com/DTroczyk/marten/issues/116)).
+
 ## [0.1.2] - 2026-12-23
 
 Security fixes, more fixes from the review of 0.1.0 and a polished UI. Upgrading is recommended.
