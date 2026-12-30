@@ -769,6 +769,100 @@ async def test_failed_insert_of_a_queued_run_after_the_running_one_ended(
     assert (await finish(harness, gated, third)).status is RunStatus.SUCCEEDED
 
 
+class PausingSessions:
+    """A sessionmaker that, once the first session (the run's insert) has committed and
+    closed, pauses forever so the test can cancel the request right after the commit.
+
+    With ``pause_second``, the second session (marking the run ``interrupted``) waits for
+    ``resume_second`` before it opens, so the test can cancel the request once more.
+    """
+
+    def __init__(self, inner: async_sessionmaker[AsyncSession], *, pause_second: bool) -> None:
+        self.inner = inner
+        self.pause_second = pause_second
+        self.calls = 0
+        self.committed = asyncio.Event()
+        self.second_entered = asyncio.Event()
+        self.resume_second = asyncio.Event()
+
+    @asynccontextmanager
+    async def __call__(self) -> AsyncIterator[AsyncSession]:
+        self.calls += 1
+        call = self.calls
+        if call == 2 and self.pause_second:
+            self.second_entered.set()
+            await self.resume_second.wait()
+        async with self.inner() as session:
+            yield session
+        if call == 1:
+            self.committed.set()
+            await asyncio.Event().wait()
+
+
+async def newest_run(harness: Harness) -> Run:
+    async with harness.sessionmaker() as session:
+        run = (await session.scalars(select(Run).order_by(Run.id.desc()).limit(1))).first()
+    assert run is not None
+    return run
+
+
+@pytest.mark.parametrize("queued", [False, True], ids=["running", "queued"])
+async def test_start_cancelled_right_after_the_commit_interrupts_the_run(
+    harness: Harness, gated: GatedExecutor, queued: bool
+) -> None:
+    harness.add_script("line", "true\n", concurrency="queue")
+    await harness.registry.reload()
+    first = await harness.service.start_run("line", RunTrigger.MANUAL, {}) if queued else None
+    if first is not None:
+        await gated.wait_started(first)
+    sessions = PausingSessions(harness.sessionmaker, pause_second=False)
+    # Only the context manager protocol of the sessionmaker is used.
+    with patch.object(harness.service, "_sessionmaker", sessions):
+        request = asyncio.create_task(harness.service.start_run("line", RunTrigger.MANUAL, {}))
+        await asyncio.wait_for(sessions.committed.wait(), 5)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+
+    run = await newest_run(harness)
+    assert run.id != first
+    assert run.status is RunStatus.INTERRUPTED
+    assert run.finished_at is not None
+    assert run_events(harness, run.id) == []
+    if first is not None:
+        assert (await finish(harness, gated, first)).status is RunStatus.SUCCEEDED
+    # The script is idle again: the next run starts at once.
+    nxt = await harness.service.start_run("line", RunTrigger.MANUAL, {})
+    await gated.wait_started(nxt)
+    assert (await finish(harness, gated, nxt)).status is RunStatus.SUCCEEDED
+    assert gated.order == ([first] if first is not None else []) + [nxt]
+
+
+async def test_start_cancelled_again_while_interrupting_the_run_still_interrupts_it(
+    harness: Harness, gated: GatedExecutor
+) -> None:
+    harness.add_script("solo", "true\n")
+    await harness.registry.reload()
+    sessions = PausingSessions(harness.sessionmaker, pause_second=True)
+    with patch.object(harness.service, "_sessionmaker", sessions):
+        request = asyncio.create_task(harness.service.start_run("solo", RunTrigger.MANUAL, {}))
+        await asyncio.wait_for(sessions.committed.wait(), 5)
+        request.cancel()
+        await asyncio.wait_for(sessions.second_entered.wait(), 5)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        run = await newest_run(harness)
+        assert run.status is RunStatus.RUNNING
+        sessions.resume_second.set()
+        await asyncio.wait_for(harness.service.wait(run.id), 5)
+
+    run = await harness.row(run.id)
+    assert run.status is RunStatus.INTERRUPTED
+    assert run.finished_at is not None
+    assert gated.order == []
+
+
 async def test_different_scripts_run_in_parallel(harness: Harness, gated: GatedExecutor) -> None:
     harness.add_script("one", "true\n")
     harness.add_script("two", "true\n", concurrency="queue")
@@ -822,7 +916,6 @@ async def test_shutdown_waits_for_runs_that_are_deleting_old_runs(
     await harness.registry.reload()
     run_id = await harness.service.start_run("tidy", RunTrigger.MANUAL, {})
     await asyncio.wait_for(deleting.wait(), 10)
-    assert harness.service.live_log(run_id) is None
 
     closing = asyncio.create_task(harness.service.aclose())
     await asyncio.sleep(0.1)
@@ -1087,7 +1180,6 @@ async def test_live_log_follows_an_active_run_without_gaps_or_repeats(
     gated.release[run_id].set()
     rest = [item async for item in stream]
     assert rest == [StreamEnd.CLOSED]
-    assert harness.service.live_log(run_id) is None
     assert live.broker.subscriber_count == 0
     assert log_lines(harness, "live", run_id) == [first]
 

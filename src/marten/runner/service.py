@@ -143,7 +143,8 @@ class RunService:
         self._inherited_environment = dict(inherited_environment)
         self._executors = dict(executors) if executors is not None else default_executors(settings)
         self._runs: dict[int, _ActiveRun] = {}
-        # Every run's task by run id, including runs that have ended but still delete old runs.
+        # Every run's task by run id, including runs that have ended but still delete old runs,
+        # and the tasks marking runs interrupted whose start was cancelled.
         self._tasks: dict[int, asyncio.Task[None]] = {}
         # Per script with an unfinished run: done when the script's latest run has ended.
         self._last_run_ended: dict[str, asyncio.Future[None]] = {}
@@ -324,7 +325,12 @@ class RunService:
     async def _record(
         self, script_id: str, trigger: RunTrigger, prepared: _PreparedRun, *, queued: bool
     ) -> Run:
-        """Insert a ``running`` or ``queued`` run; raises :class:`RunStartError` on shutdown."""
+        """Insert a ``running`` or ``queued`` run; raises :class:`RunStartError` on shutdown.
+
+        A run that is inserted but not returned, because the shutdown began meanwhile or
+        the request was cancelled (e.g. the client disconnected), is marked ``interrupted``
+        (:meth:`_interrupt_unstarted`): no task would ever end it.
+        """
         run = Run(
             script_id=script_id,
             trigger=trigger,
@@ -333,14 +339,46 @@ class RunService:
             params=dict(prepared.params),
             started_at=None if queued else utcnow(),
         )
-        async with self._sessionmaker() as session:
-            session.add(run)
-            await session.commit()
-        if self._closing:
-            # aclose() ran while this request awaited; it cannot see this run any more.
-            await self._update_active([run.id], status=RunStatus.INTERRUPTED, finished_at=utcnow())
-            raise ShuttingDownError
+        committed = False
+        try:
+            async with self._sessionmaker() as session:
+                session.add(run)
+                await session.commit()
+                committed = True
+            if self._closing:
+                # aclose() ran while this request awaited; it cannot see this run any more.
+                raise ShuttingDownError
+        except BaseException as exc:
+            # The id is set once the insert has run. A commit whose await was cancelled
+            # still completes in the database thread, so the row may exist; a commit that
+            # failed was rolled back, and its id may already belong to another run.
+            if committed or (run.id is not None and not isinstance(exc, Exception)):
+                await self._interrupt_unstarted(run.id)
+            raise
         return run
+
+    async def _interrupt_unstarted(self, run_id: int) -> None:
+        """Mark a recorded run that no task will execute ``interrupted``.
+
+        The update runs in its own task, kept in ``_tasks`` until it is done, and is awaited
+        through :func:`asyncio.shield`: the request is usually being cancelled already, and
+        a second cancellation must not stop the update half-way. :meth:`aclose` and
+        :meth:`wait` wait for the task like for a run's task.
+        """
+        task = asyncio.create_task(self._mark_interrupted(run_id), name=f"interrupt-run-{run_id}")
+        self._tasks[run_id] = task
+        task.add_done_callback(lambda _: self._tasks.pop(run_id, None))
+        await asyncio.shield(task)
+
+    async def _mark_interrupted(self, run_id: int) -> None:
+        """Mark an unfinished run ``interrupted``; never raises."""
+        try:
+            await self._update_active([run_id], status=RunStatus.INTERRUPTED, finished_at=utcnow())
+        except Exception:
+            logger.exception(
+                "Cannot mark run %d interrupted; it stays unfinished until the app restarts",
+                run_id,
+            )
 
     async def _skip(self, script_id: str, trigger: RunTrigger, prepared: _PreparedRun) -> int:
         """Record a ``skipped`` run, which never starts, and emit ``RunSkipped``."""
